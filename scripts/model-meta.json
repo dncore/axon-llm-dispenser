@@ -1608,9 +1608,30 @@
       "reasoning": false
     },
     "hy4": {
-      "contextWindow": 262144,
-      "maxTokens": 16384,
-      "reasoning": false
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 6,
+        "output": 18,
+        "cacheRead": 0.3,
+        "cacheWrite": 0
+      },
+      "compat": {
+        "supportsReasoningEffort": true
+      },
+      "thinkingLevelMap": {
+        "off": "no_think",
+        "minimal": "high",
+        "low": "high",
+        "medium": "high",
+        "high": "high",
+        "xhigh": "high"
+      }
     },
     "hy4-flash": {
       "contextWindow": 1048576,
