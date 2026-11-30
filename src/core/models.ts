@@ -53,7 +53,7 @@ export const DEFAULT_COMPAT: CompatConfig = {
 };
 
 // @model-meta:begin — 由 scripts/sync-model-meta.mjs 从 canonical gist 生成,勿手改
-// canonical: gist b8931f4c @ a9632411 · 145 models
+// canonical: gist b8931f4c @ 9d2d806d · 152 models
 const KNOWN_MODELS: Record<string, ModelMeta> = {
   "deepseek-chat": { contextWindow: 128000, maxTokens: 8192, reasoning: false, compat: { requiresReasoningContentOnAssistantMessages: true }, deprecated: true },
   "deepseek-coder": { contextWindow: 128000, maxTokens: 8192, reasoning: false, compat: { requiresReasoningContentOnAssistantMessages: true }, deprecated: true },
@@ -90,6 +90,7 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "qwen3.7-plus": { contextWindow: 1000000, maxTokens: 65536, reasoning: true, compat: { thinkingFormat: "qwen" } },
   "qwen3.7-flash": { contextWindow: 1000000, maxTokens: 131072, reasoning: true, input: ["text", "image"], compat: { thinkingFormat: "qwen" } },
   "qwen3.8-max": { name: "Qwen 3.8 Max Preview", contextWindow: 1000000, maxTokens: 131072, reasoning: true, input: ["text", "image"], compat: { thinkingFormat: "qwen" }, thinkingLevelMap: { off: null } },
+  "qwen4-max": { contextWindow: 1000000, maxTokens: 131072, reasoning: true, input: ["text", "image"], cost: { input: 10, output: 30, cacheRead: 0.5, cacheWrite: 12.5 }, compat: { thinkingFormat: "qwen" }, thinkingLevelMap: { off: "none", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "xhigh" } },
   "qwen3.8-flash": { name: "Qwen3.8 Flash", contextWindow: 1000000, maxTokens: 131072, reasoning: true, input: ["text"], cost: { input: 1, output: 3, cacheRead: 0, cacheWrite: 0 }, compat: { thinkingFormat: "qwen" } },
   "qwen3-30b-a3b": { name: "Qwen3-30B-A3B (MoE)", contextWindow: 131072, maxTokens: 16384, reasoning: true, compat: { thinkingFormat: "qwen" } },
   "qwq-32b": { contextWindow: 131072, maxTokens: 8192, reasoning: true, compat: { thinkingFormat: "qwen" } },
@@ -116,6 +117,7 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "glm-5.2": { contextWindow: 1048576, maxTokens: 131072, reasoning: true, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: "none", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "glm-5.3": { contextWindow: 1048576, maxTokens: 131072, reasoning: true, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max" } },
   "glm-5.3-flash": { name: "GLM-5.3 Flash", contextWindow: 1048576, maxTokens: 131072, reasoning: true, input: ["text", "image"], cost: { input: 0.8, output: 2.8, cacheRead: 0, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max" } },
+  "glm-5.4": { contextWindow: 1048576, maxTokens: 131072, reasoning: true, input: ["text", "image"], compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max" } },
   "glm-lastest": { contextWindow: 1048576, maxTokens: 131072, reasoning: true, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max" } },
   "doubao-pro": { contextWindow: 128000, maxTokens: 16384, reasoning: true },
   "doubao-lite": { contextWindow: 128000, maxTokens: 16384, reasoning: false },
@@ -181,6 +183,8 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "gpt-6-luna": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }, compat: { maxTokensField: "max_completion_tokens" } },
   "gpt-6-sol": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 }, compat: { maxTokensField: "max_completion_tokens" } },
   "gpt-6.1-sol": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, compat: { maxTokensField: "max_completion_tokens" } },
+  "gpt-6.1-terra": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 2.5 }, compat: { supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" }, thinkingLevelMap: { off: "none", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
+  "gpt-6.2-sol": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, compat: { supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" }, thinkingLevelMap: { off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "gemini-2.5-pro-preview": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
   "gemini-2.5-flash": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
   "gemini-3.1-pro-preview": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
@@ -189,11 +193,14 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "gemini-3.7-flash": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "gemini-3.8-flash": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "gemini-4-argon": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
+  "gemini-4-carbon": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
+  "gemini-4-hydrogen": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "grok-4.6": { name: "Grok 4.6 (xAI)", contextWindow: 500000, maxTokens: 500000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "grok-4.7": { name: "Grok 4.7 (xAI)", contextWindow: 500000, maxTokens: 500000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "hy3-preview": { contextWindow: 262144, maxTokens: 16384, reasoning: false },
   "hy3": { contextWindow: 262144, maxTokens: 16384, reasoning: false },
   "hy4": { contextWindow: 262144, maxTokens: 16384, reasoning: false },
+  "hy4-flash": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], cost: { input: 0.5, output: 2, cacheRead: 0.02, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: "no_think", minimal: "high", low: "high", medium: "high", high: "high", xhigh: "high" } },
   "step-3.7-flash": { name: "Step 3.7 Flash (StepFun)", contextWindow: 262144, maxTokens: 262144, reasoning: true, input: ["text", "image"], cost: { input: 1.44, output: 8.28, cacheRead: 0.29, cacheWrite: 0 }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "step-5-preview": { name: "Step 5 Preview (StepFun)", contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], cost: { input: 7, output: 20, cacheRead: 0.35, cacheWrite: 0 }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "deepseek-v3.1-terminus": { contextWindow: 128000, maxTokens: 32768, reasoning: true, compat: { supportsReasoningEffort: true, thinkingFormat: "deepseek", requiresReasoningContentOnAssistantMessages: true, reasoningEffortMap: { minimal: "high", low: "high", medium: "high", high: "high", xhigh: "max" } }, deprecated: true },
