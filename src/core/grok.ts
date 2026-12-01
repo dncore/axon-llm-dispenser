@@ -109,6 +109,50 @@ function scanModelBlocks(text: string): ModelBlock[] {
 }
 
 /** 一个模型块的管理键(model/id 为身份行;max_completion_tokens 为 0 时移除)。 */
+/** 枚举全部 [model_providers.<name>] 段(名 + 从表头到下一表头的文本区间)。 */
+export function listGrokProviderSections(text: string): { name: string; start: number; end: number }[] {
+  const blocks: { name: string; start: number; end: number }[] = [];
+  const re = /^\[model_providers\.([A-Za-z0-9._-]+)\]\s*$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    const lineEnd = text.indexOf("\n", start);
+    const bodyStart = lineEnd === -1 ? text.length : lineEnd + 1;
+    const rest = text.slice(bodyStart);
+    const next = /^\s*\[/m.exec(rest);
+    const end = next ? bodyStart + next.index : text.length;
+    blocks.push({ name: m[1], start, end });
+    re.lastIndex = end;
+  }
+  return blocks;
+}
+
+/** 每个 provider 被多少个 [model.<id>] 块引用(删除 provider 前的保护条件)。 */
+export function grokProviderRefs(text: string): Map<string, number> {
+  const refs = new Map<string, number>();
+  for (const b of scanModelBlocks(text)) {
+    if (!b.provider) continue;
+    refs.set(b.provider, (refs.get(b.provider) ?? 0) + 1);
+  }
+  return refs;
+}
+
+/** 按名删除 [model_providers.<name>] 段(只删点名的段)。 */
+export function removeGrokProviderSections(text: string, names: Iterable<string>): { text: string; removed: string[] } {
+  const wanted = new Set(names);
+  const blocks = listGrokProviderSections(text);
+  let out = text;
+  const removed: string[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (!wanted.has(b.name)) continue;
+    const cutStart = out.slice(0, b.start).endsWith("\n\n") ? b.start - 1 : b.start;
+    out = (out.slice(0, cutStart) + out.slice(b.end)).replace(/\n{3,}/g, "\n\n");
+    removed.push(b.name);
+  }
+  return { text: out, removed };
+}
+
 function modelBlockManagedKeys(m: GrokModel, label: string, providerName: string): ManagedKey[] {
   return [
     { key: "model", lines: [`model = ${JSON.stringify(m.id)}`] },

@@ -751,6 +751,17 @@ describe("agent 配置一致性检测", () => {
     expect(compareAgentConfig({ baseUrl: "", apiKey: "" }, { baseUrl: null, apiKey: null }).state).toBe("missing");
   });
 
+  it("比对:始终返回期望 baseUrl,供 UI 预览", () => {
+    const ok = compareAgentConfig(want, { baseUrl: "https://gateway.example/v1/", apiKey: "sk-test" });
+    expect(ok.expectedBaseUrl).toBe(want.baseUrl);
+    const stale = compareAgentConfig(want, { baseUrl: "https://old.example/v1", apiKey: "sk-test" });
+    expect(stale.baseUrl).toBe("https://old.example/v1");
+    expect(stale.expectedBaseUrl).toBe(want.baseUrl);
+    const missing = compareAgentConfig(want, { baseUrl: null, apiKey: null });
+    expect(missing.expectedBaseUrl).toBe(want.baseUrl);
+    expect(compareAgentConfig({ baseUrl: "", apiKey: "" }, { baseUrl: null, apiKey: null }).expectedBaseUrl).toBeNull();
+  });
+
   it("claude 提取 settings.json env", () => {
     const f = extractClaudeProvider(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://g/v1/api/anthropic", ANTHROPIC_AUTH_TOKEN: "sk-test" } }));
     expect(f).toEqual({ baseUrl: "https://g/v1/api/anthropic", apiKey: "sk-test" });

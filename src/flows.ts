@@ -13,6 +13,7 @@ import { patchOpenCodeConfig, patchOpenCodeModels, patchOpenCodeAuth, parseOpenC
 import { chatCompletionsUrl, extractBuddyProvider, parseBuddyStatus, patchBuddyModelList, patchBuddyModels, type BuddyKind } from "./core/buddy";
 import { extractHermesProvider, parseHermesStatus, patchHermesConfig, patchHermesModelList } from "./core/hermes";
 import { patchOmpModelsYml, patchOmpModelsList, patchOmpConfigYml, parseOmpStatus, ompBaseUrl } from "./core/omp";
+import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
   compareAgentConfig,
   extractClaudeProvider,
@@ -71,6 +72,29 @@ export async function detectAgentCli(tool: string): Promise<string | null> {
   return await bridge.detectCliIn(info.bin, info.dirs);
 }
 
+/** 按当前网关配置推导某 agent 期望写入的 baseUrl(Codex 代理开关、Claude Anthropic 端点、omp 去 /v1)。 */
+export async function expectedBaseUrlFor(tool: string, cfg: bridge.AppConfig): Promise<string> {
+  switch (tool) {
+    case "claude":
+      return cfg.anthropicBaseUrl || (cfg.baseUrl ? deriveAnthropicUrl(cfg.baseUrl) : "");
+    case "codex": {
+      if (!(cfg.codexProxy?.enabled ?? true)) return cfg.baseUrl;
+      let codexHost = "localhost";
+      try {
+        const p = await bridge.proxyStatus();
+        if (p.running && p.codexHost) codexHost = p.codexHost;
+      } catch {
+        // 状态不可得时用默认 localhost
+      }
+      return codexProxyBaseUrl(cfg.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT, codexHost);
+    }
+    case "omp":
+      return ompBaseUrl(cfg.baseUrl);
+    default:
+      return cfg.baseUrl;
+  }
+}
+
 /** 检测某 agent 的配置文件里是否存在本 app 写入、且 baseUrl/Key 一致的 provider。 */
 export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Promise<AgentConfigCheck> {
   const home = await bridge.homeDir();
@@ -80,30 +104,17 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
   const claudeH = await bridge.joinPath(home, ".claude");
   const piH = await bridge.joinPath(home, ".pi", "agent");
   const ompH = await bridge.joinPath(home, ".omp", "agent");
-  let wantUrl = cfg.baseUrl;
+  const wantUrl = await expectedBaseUrlFor(tool, cfg);
   let found;
   switch (tool) {
     case "claude": {
       const settingsPath = await bridge.joinPath(claudeH, "settings.json");
       found = extractClaudeProvider(await bridge.readFileOrEmpty(settingsPath));
-      // Claude 写的是 Anthropic 端点(自动推导或手填),比对目标用该端点
-      wantUrl = cfg.anthropicBaseUrl || (cfg.baseUrl ? deriveAnthropicUrl(cfg.baseUrl) : "");
       break;
     }
     case "codex": {
       const configPath = await bridge.joinPath(codexH, "config.toml");
       found = extractCodexProvider(await bridge.readFileOrEmpty(configPath), cfg.provider);
-      // 代理模式:Codex 配置写的是本机代理地址(可能因系统代理劫持用 LAN IP),比对目标用同一地址
-      if (cfg.codexProxy?.enabled ?? true) {
-        let codexHost = "localhost";
-        try {
-          const p = await bridge.proxyStatus();
-          if (p.running && p.codexHost) codexHost = p.codexHost;
-        } catch {
-          // 状态不可得时用默认 localhost
-        }
-        wantUrl = codexProxyBaseUrl(cfg.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT, codexHost);
-      }
       break;
     }
     case "reasonix": {
@@ -151,13 +162,172 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
     case "omp": {
       const modelsPath = await bridge.joinPath(ompH, "models.yml");
       found = extractOmpProvider(await bridge.readFileOrEmpty(modelsPath), cfg.provider);
-      wantUrl = ompBaseUrl(cfg.baseUrl); // omp 配置按官方指南去 /v1
       break;
     }
     default:
-      return { state: "missing", baseUrl: null, keyMatches: false };
+      return { state: "missing", baseUrl: null, expectedBaseUrl: null, keyMatches: false };
   }
   return compareAgentConfig({ baseUrl: wantUrl, apiKey: cfg.apiKey }, found);
+}
+
+type InventorySources = {
+  texts: InventoryTexts;
+  paths: Record<string, string>;
+  display: string[];
+};
+
+/** 读取某 agent 用于 provider 枚举的文件文本与路径。 */
+async function readInventorySources(tool: string): Promise<InventorySources> {
+  const home = await bridge.homeDir();
+  const read = (p: string) => bridge.readFileOrEmpty(p);
+  switch (tool) {
+    case "claude": {
+      const path = await bridge.joinPath(home, ".claude", "settings.json");
+      return { texts: { settings: await read(path) }, paths: { settings: path }, display: [path] };
+    }
+    case "codex": {
+      const path = await bridge.joinPath(await bridge.codexHome(), "config.toml");
+      return { texts: { config: await read(path) }, paths: { config: path }, display: [path] };
+    }
+    case "reasonix": {
+      const dir = await bridge.reasonixHome();
+      const config = await bridge.joinPath(dir, "config.toml");
+      const env = await bridge.joinPath(dir, ".env");
+      return {
+        texts: { config: await read(config), env: await read(env) },
+        paths: { config, env },
+        display: [config, env],
+      };
+    }
+    case "dsh": {
+      const dir = await bridge.dshHome();
+      const settings = await bridge.joinPath(dir, "settings.yaml");
+      const credentials = await bridge.joinPath(dir, ".credentials.yaml");
+      return {
+        texts: { settings: await read(settings), credentials: await read(credentials) },
+        paths: { settings, credentials },
+        display: [settings, credentials],
+      };
+    }
+    case "pi": {
+      const dir = await bridge.joinPath(home, ".pi", "agent");
+      const models = await bridge.joinPath(dir, "models.json");
+      const settings = await bridge.joinPath(dir, "settings.json");
+      return {
+        texts: { models: await read(models), settings: await read(settings) },
+        paths: { models, settings },
+        display: [models, settings],
+      };
+    }
+    case "omp": {
+      const models = await bridge.joinPath(home, ".omp", "agent", "models.yml");
+      return { texts: { models: await read(models) }, paths: { models }, display: [models] };
+    }
+    case "opencode": {
+      const homeDir = await bridge.opencodeHome();
+      const dataHome = await bridge.opencodeDataHome();
+      const config = await bridge.joinPath(homeDir, "opencode.json");
+      const auth = await bridge.joinPath(dataHome, "auth.json");
+      return {
+        texts: { config: await read(config), auth: await read(auth) },
+        paths: { config, auth },
+        display: [config, auth],
+      };
+    }
+    case "grok": {
+      const path = await bridge.joinPath(await bridge.grokHome(), "config.toml");
+      return { texts: { config: await read(path) }, paths: { config: path }, display: [path] };
+    }
+    case "workbuddy":
+    case "codebuddy": {
+      const path = await buddyModelsPath(tool as BuddyKind);
+      return { texts: { models: await read(path) }, paths: { models: path }, display: [path] };
+    }
+    case "hermes": {
+      const path = await bridge.joinPath(await bridge.hermesHome(), "config.yaml");
+      return { texts: { config: await read(path) }, paths: { config: path }, display: [path] };
+    }
+    default:
+      return { texts: {}, paths: {}, display: [] };
+  }
+}
+
+/** 一次枚举所有 agent 的 provider 清单(方案 B 的数据源)。 */
+export async function agentInventories(cfg: bridge.AppConfig): Promise<AgentInventory[]> {
+  const out: AgentInventory[] = [];
+  for (const tool of INVENTORY_TOOLS) {
+    const expected = await expectedBaseUrlFor(tool, cfg);
+    const { texts, display } = await readInventorySources(tool);
+    const inv = inventoryFor(tool, texts, {
+      providerName: cfg.provider,
+      appName: tool === "workbuddy" || tool === "codebuddy" ? cfg.displayName || cfg.provider : cfg.provider,
+      wantBaseUrl: expected,
+      wantApiKey: cfg.apiKey,
+    });
+    inv.configPaths = display;
+    out.push(inv);
+  }
+  return out;
+}
+
+/** 删除点名的同凭据 provider(先重读文件并重新校验,防检测后文件被外部改动)。 */
+export async function cleanupAgentProviders(tool: string, names: string[], cfg: bridge.AppConfig): Promise<FlowResult> {
+  if (names.length === 0) return { changes: [], lines: [`${INVENTORY_LABELS[tool as keyof typeof INVENTORY_LABELS] ?? tool}: 未选择要清理的 provider`] };
+  const expected = await expectedBaseUrlFor(tool, cfg);
+  const sources = await readInventorySources(tool);
+  const inv = inventoryFor(tool, sources.texts, {
+    providerName: cfg.provider,
+    appName: tool === "workbuddy" || tool === "codebuddy" ? cfg.displayName || cfg.provider : cfg.provider,
+    wantBaseUrl: expected,
+    wantApiKey: cfg.apiKey,
+  });
+  for (const name of names) {
+    const e = inv.entries.find((x) => x.name === name);
+    if (!e) throw new Error(`${inv.label}: 未找到 provider ${name}`);
+    if (!e.removable) throw new Error(`${inv.label} / ${name}: ${e.reason ?? "不可删除"}`);
+  }
+  const r = removeProviders(tool, sources.texts, names);
+  if (r.removed.length !== names.length) {
+    throw new Error(`${inv.label}: 实际删除 ${r.removed.length} 个,与选择 ${names.length} 个不一致,已中止`);
+  }
+  const lines: string[] = [`${inv.label}: 删除 provider ${r.removed.join(", ")}`];
+  const changes: string[] = [`删除 provider: ${r.removed.join(", ")}`];
+  for (const [key, text] of Object.entries(r.texts)) {
+    const path = sources.paths[key];
+    if (!path) continue;
+    const before = sources.texts[key] ?? "";
+    if (text === before) continue;
+    const w = await bridge.writeWithBackup(path, text);
+    lines.push(`  ${path}${backupSuffix(w)}`);
+  }
+  return { changes, lines };
+}
+
+/** 把某个已存在的同凭据 provider 设为该 agent 的当前 provider(只改选择器)。 */
+export async function setActiveAgentProvider(tool: string, name: string, cfg: bridge.AppConfig): Promise<FlowResult> {
+  const expected = await expectedBaseUrlFor(tool, cfg);
+  const sources = await readInventorySources(tool);
+  const inv = inventoryFor(tool, sources.texts, {
+    providerName: cfg.provider,
+    appName: tool === "workbuddy" || tool === "codebuddy" ? cfg.displayName || cfg.provider : cfg.provider,
+    wantBaseUrl: expected,
+    wantApiKey: cfg.apiKey,
+  });
+  const e = inv.entries.find((x) => x.name === name);
+  if (!e) throw new Error(`${inv.label}: 未找到 provider ${name}`);
+  if (!e.matchesCurrent) throw new Error(`${inv.label} / ${name}: baseUrl/Key 与当前网关不一致，不能设为当前`);
+  if (e.active) return { changes: [], lines: [`${inv.label}: ${name} 已经是当前 provider`] };
+  const r = setActiveProviderInTexts(tool, sources.texts, name);
+  if (!r.changed) return { changes: [], lines: [`${inv.label}: 当前 provider 已是 ${name}`] };
+  const lines: string[] = [`${inv.label}: 当前 provider → ${name}`];
+  const changes: string[] = [`当前 provider → ${name}`];
+  for (const [key, text] of Object.entries(r.texts)) {
+    const path = sources.paths[key];
+    if (!path) continue;
+    const w = await bridge.writeWithBackup(path, text);
+    lines.push(`  ${path}${backupSuffix(w)}`);
+  }
+  return { changes, lines };
 }
 
 export function toDshEntries(models: ResolvedModel[]): DshModelEntry[] {

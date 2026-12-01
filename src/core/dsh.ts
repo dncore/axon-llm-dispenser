@@ -329,16 +329,15 @@ export function patchDshDefaultModel(text: string, provider: string, model: stri
   return { text: next, changes: [`新建 ${NS}: 段(provider=${provider}, model=${model})`] };
 }
 
-/** 删除 llm-pi-ai.providers 下除 target 外的所有 provider 路由(改 provider 名后清理旧路由残留)。 */
-export function removeDshOtherProviders(text: string, target: string): { text: string; removed: string[] } {
-  const removed: string[] = [];
+/** 枚举 llm-pi-ai.providers 下的 provider 子块(名 + 文本区间)。 */
+export function listDshProviderBlocks(text: string): { name: string; start: number; end: number }[] {
   const NS = "llm-pi-ai";
   const llm = findKeyInRegion(text, 0, text.length, NS, 0);
-  if (!llm) return { text, removed };
+  if (!llm) return [];
   const llmBodyStart = lineAfter(text, llm.end);
   const llmBodyEnd = blockBodyEnd(text, llmBodyStart, llm.indent, text.length);
   const prov = findKeyInRegion(text, llmBodyStart, llmBodyEnd, "providers");
-  if (!prov) return { text, removed };
+  if (!prov) return [];
   const provBodyStart = lineAfter(text, prov.end);
   const provBodyEnd = blockBodyEnd(text, provBodyStart, prov.indent, llmBodyEnd);
 
@@ -362,17 +361,30 @@ export function removeDshOtherProviders(text: string, target: string): { text: s
       pos = lineEndSafe === provBodyEnd ? provBodyEnd : lineEndSafe + 1;
     }
   }
+  return blocks;
+}
 
-  // 从后往前删(避免偏移),只删非 target 的
+/** 按名删除 llm-pi-ai.providers 下的 provider 路由(只删点名的块)。 */
+export function removeDshProviderBlocks(text: string, names: Iterable<string>): { text: string; removed: string[] } {
+  const wanted = new Set(names);
+  const blocks = listDshProviderBlocks(text);
   let out = text;
+  const removed: string[] = [];
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i];
-    if (b.name !== target) {
-      out = out.slice(0, b.start) + out.slice(b.end);
-      removed.push(b.name);
-    }
+    if (!wanted.has(b.name)) continue;
+    out = out.slice(0, b.start) + out.slice(b.end);
+    removed.push(b.name);
   }
   return { text: out, removed };
+}
+
+/** 删除 llm-pi-ai.providers 下除 target 外的所有 provider 路由(改 provider 名后清理旧路由残留)。 */
+export function removeDshOtherProviders(text: string, target: string): { text: string; removed: string[] } {
+  const names = listDshProviderBlocks(text)
+    .map((b) => b.name)
+    .filter((n) => n !== target);
+  return removeDshProviderBlocks(text, names);
 }
 
 // ---------------------------------------------------------------------------

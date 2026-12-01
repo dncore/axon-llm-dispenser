@@ -326,6 +326,59 @@ export type OmpStatus = {
   defaultRole: string | null;
 };
 
+function yamlChildIndent(text: string, from: number, to: number): number {
+  for (const line of text.slice(from, to).split("\n")) {
+    const trimmed = line.trimStart();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    return line.length - trimmed.length;
+  }
+  return 0;
+}
+
+/** 枚举 providers 下的全部 provider 条目(名 + 文本区间)。 */
+export function listOmpProviderBlocks(text: string): { name: string; start: number; end: number }[] {
+  const prov = findKeyInRegion(text, 0, text.length, "providers", 0);
+  if (!prov || headerHasInlineContent(text, prov.start, prov.end)) return [];
+  const bodyStart = lineAfter(text, prov.end);
+  const bodyEnd = blockBodyEnd(text, bodyStart, prov.indent, text.length);
+  const childIndent = yamlChildIndent(text, bodyStart, bodyEnd);
+  const blocks: { name: string; start: number; end: number }[] = [];
+  let pos = bodyStart;
+  while (pos < bodyEnd) {
+    const lineEnd = text.indexOf("\n", pos);
+    const lineEndSafe = lineEnd === -1 ? bodyEnd : lineEnd;
+    const line = text.slice(pos, lineEndSafe);
+    const indent = line.length - line.trimStart().length;
+    const content = line.trim();
+    if (content.length > 0 && !content.startsWith("#") && indent === childIndent && content.endsWith(":")) {
+      const name = content.slice(0, -1).trim().replace(/^["']|["']$/g, "");
+      const eStart = lineAfter(text, lineEndSafe);
+      const eEnd = blockBodyEnd(text, eStart, indent, bodyEnd);
+      blocks.push({ name, start: pos, end: eEnd });
+      pos = eEnd;
+    } else {
+      pos = lineEndSafe === bodyEnd ? bodyEnd : lineEndSafe + 1;
+    }
+  }
+  return blocks;
+}
+
+/** 按名删除 providers 下的 provider 条目(只删点名的条目)。 */
+export function removeOmpProviderBlocks(text: string, names: Iterable<string>): { text: string; removed: string[] } {
+  const wanted = new Set(names);
+  const blocks = listOmpProviderBlocks(text);
+  let out = text;
+  const removed: string[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (!wanted.has(b.name)) continue;
+    const cutStart = out.slice(0, b.start).endsWith("\n\n") ? b.start - 1 : b.start;
+    out = (out.slice(0, cutStart) + out.slice(b.end)).replace(/\n{3,}/g, "\n\n");
+    removed.push(b.name);
+  }
+  return { text: out, removed };
+}
+
 /** 从 models.yml / config.yml 文本解析 omp 状态(纯)。 */
 export function parseOmpStatus(modelsText: string, configText: string, providerName: string): OmpStatus {
   let providerBaseUrl: string | null = null;

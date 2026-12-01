@@ -108,6 +108,42 @@ function findProvidersBlock(text: string, name: string): { start: number; end: n
   return null;
 }
 
+/** 枚举全部 [[providers]] 块(名 + 从块头到下一块头的文本区间)。 */
+export function listReasonixProviderBlocks(text: string): { name: string; start: number; end: number }[] {
+  const blocks: { name: string; start: number; end: number }[] = [];
+  const blockRe = /^\[\[providers\]\]\s*$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(text)) !== null) {
+    const start = m.index;
+    const lineEnd = text.indexOf("\n", start);
+    const bodyStart = lineEnd === -1 ? text.length : lineEnd + 1;
+    const rest = text.slice(bodyStart);
+    const nextHeader = /^\s*\[/m.exec(rest);
+    const end = nextHeader ? bodyStart + nextHeader.index : text.length;
+    const body = text.slice(bodyStart, end);
+    const name = body.match(/^name\s*=\s*["']([^"']+)["']\s*$/m)?.[1];
+    if (name) blocks.push({ name, start, end });
+    blockRe.lastIndex = end;
+  }
+  return blocks;
+}
+
+/** 按名删除 [[providers]] 块(只删点名的块,其它块与顶层键保留)。 */
+export function removeReasonixProviderBlocks(text: string, names: Iterable<string>): { text: string; removed: string[] } {
+  const wanted = new Set(names);
+  const blocks = listReasonixProviderBlocks(text);
+  let out = text;
+  const removed: string[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (!wanted.has(b.name)) continue;
+    const cutStart = out.slice(0, b.start).endsWith("\n\n") ? b.start - 1 : b.start;
+    out = (out.slice(0, cutStart) + out.slice(b.end)).replace(/\n{3,}/g, "\n\n");
+    removed.push(b.name);
+  }
+  return { text: out, removed };
+}
+
 function upsertProviderBlock(text: string, name: string, kv: Record<string, ProviderValue>): { text: string; changed: boolean } {
   const existing = findProvidersBlock(text, name);
   if (!existing) {
