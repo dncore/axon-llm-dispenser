@@ -445,6 +445,19 @@ async function runScenarios(cdp) {
     "清理后:自动备份保留 10 个(删掉最旧的),手动重命名的备份保留",
     await evaluate(`!('/mock/home/.codex/config.toml.bak-20260801000001' in window.__MOCK__.fs) && ('/mock/home/.codex/config.toml.bak-manual-keep' in window.__MOCK__.fs)`),
   );
+
+  // ---- 接入详情弹窗 ----
+  await evaluate(`document.getElementById('btn-agent-inventory').click()`);
+  check("接入详情弹窗打开", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('接入详情'))`));
+  check(
+    "接入详情列出 Codex / Claude 与实际+期望 baseUrl",
+    await waitFor(`(() => {
+      const t = [...document.querySelectorAll('.modal-overlay')].pop()?.textContent || '';
+      return t.includes('Codex') && t.includes('Claude Code') && t.includes('期望 baseUrl') && t.includes('.codex/config.toml');
+    })()`),
+  );
+  await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); [...o.querySelectorAll('.modal-footer button')].find(b => b.textContent === '关闭')?.click(); return true; })()`);
+  check("接入详情关闭", await waitFor(`![...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('接入详情'))`));
 }
 
 // ---------------------------------------------------------------------------

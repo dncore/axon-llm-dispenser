@@ -101,6 +101,40 @@ function locateProvider(text: string, providerName: string): { entry: Region; bo
   return { entry, bodyStart: eStart, bodyEnd: eEnd };
 }
 
+/** 枚举 providers 下的全部 provider 条目(名 + 从条目行到块尾的文本区间)。 */
+export function listHermesProviderBlocks(text: string): { name: string; start: number; end: number }[] {
+  const providers = findKeyInRegion(text, 0, text.length, "providers", 0);
+  if (!providers || headerHasInlineContent(text, providers.start, providers.end)) return [];
+  const bodyStart = lineAfter(text, providers.end);
+  const bodyEnd = blockBodyEnd(text, bodyStart, providers.indent, text.length);
+  const entryIndent = childIndent(text, bodyStart, bodyEnd);
+  const blocks: { name: string; start: number; end: number }[] = [];
+  for (const k of scanChildKeys(text, bodyStart, bodyEnd, entryIndent)) {
+    const lineEnd = text.indexOf("\n", k.start);
+    const lineEndSafe = lineEnd === -1 ? bodyEnd : lineEnd;
+    const eStart = lineAfter(text, lineEndSafe);
+    const eEnd = blockBodyEnd(text, eStart, entryIndent, bodyEnd);
+    blocks.push({ name: k.key, start: k.start, end: eEnd });
+  }
+  return blocks;
+}
+
+/** 按名删除 providers 下的 provider 条目(只删点名的条目)。 */
+export function removeHermesProviderBlocks(text: string, names: Iterable<string>): { text: string; removed: string[] } {
+  const wanted = new Set(names);
+  const blocks = listHermesProviderBlocks(text);
+  let out = text;
+  const removed: string[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (!wanted.has(b.name)) continue;
+    const cutStart = out.slice(0, b.start).endsWith("\n\n") ? b.start - 1 : b.start;
+    out = (out.slice(0, cutStart) + out.slice(b.end)).replace(/\n{3,}/g, "\n\n");
+    removed.push(b.name);
+  }
+  return { text: out, removed };
+}
+
 type ChildKey = { key: string; start: number };
 
 /** 扫描 [from,to) 内指定缩进的 `key:` 行(去引号,返回原始键名)。 */

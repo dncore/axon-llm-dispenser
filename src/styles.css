@@ -744,3 +744,29 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 .seg-item { border: none; background: none; color: var(--muted); font-size: 11px; line-height: 18px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
 .seg-item:hover { color: var(--text); }
 .seg-item.active { background: var(--accent); color: #fff; }
+
+/* 接入详情:各 agent 的 provider 清单与重复项管理 */
+.inventory-modal { width: min(980px, 100%); max-height: min(84vh, 760px); }
+.inventory-summary { font-size: 12px; color: var(--muted); margin-bottom: 10px; flex-shrink: 0; }
+.inventory-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.inventory-agent { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: #fafbfc; }
+.inventory-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.inventory-head strong { font-size: 13px; }
+.inventory-path { color: var(--muted); font-size: 10.5px; font-family: ui-monospace, monospace; margin-top: 2px; word-break: break-all; }
+.inventory-line { font-size: 12px; margin-top: 5px; }
+.inventory-muted { color: var(--muted); }
+.inventory-warn { color: #b45309; }
+.inventory-entries { margin-top: 6px; border-top: 1px dashed var(--border); }
+.inventory-entry { display: flex; align-items: center; gap: 7px; padding: 6px 0; border-bottom: 1px dashed var(--border); flex-wrap: wrap; }
+.inventory-entry:last-child { border-bottom: 0; }
+.inventory-entry input[type="checkbox"] { flex-shrink: 0; }
+.inventory-entry-name { font-family: ui-monospace, monospace; font-size: 12px; font-weight: 600; min-width: 90px; }
+.inventory-entry-url { font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--muted); flex: 1; min-width: 180px; word-break: break-all; }
+.inventory-badge { font-size: 10px; line-height: 1; padding: 3px 6px; border-radius: 999px; white-space: nowrap; background: #eef1f5; color: var(--muted); }
+.inventory-badge-active { background: #dbeafe; color: #1d4ed8; }
+.inventory-badge-app { background: #dcfce7; color: #15803d; }
+.inventory-badge-dup { background: #fef3c7; color: #b45309; }
+.inventory-badge-warn { background: #ffedd5; color: #c2410c; }
+.inventory-badge-key { background: #fee2e2; color: #b91c1c; }
+.inventory-note { font-size: 10.5px; color: var(--muted); }
+.inventory-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }

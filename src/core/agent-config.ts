@@ -11,6 +11,8 @@ export type AgentConfigCheck = {
   state: "ok" | "stale" | "missing";
   /** 配置文件里检测到的 baseUrl(展示用)。 */
   baseUrl: string | null;
+  /** 按当前网关配置(含 Codex 代理开关)推导出的期望 baseUrl(展示用)。 */
+  expectedBaseUrl: string | null;
   keyMatches: boolean;
 };
 
@@ -21,10 +23,13 @@ function normUrl(u: string): string {
 
 /** 比对检测结果与当前网关配置。 */
 export function compareAgentConfig(want: { baseUrl: string; apiKey: string }, found: FoundProvider): AgentConfigCheck {
-  if (!want.baseUrl || found.baseUrl === null) return { state: "missing", baseUrl: found.baseUrl, keyMatches: false };
+  const expectedBaseUrl = want.baseUrl ? want.baseUrl : null;
+  if (!want.baseUrl || found.baseUrl === null) {
+    return { state: "missing", baseUrl: found.baseUrl, expectedBaseUrl, keyMatches: false };
+  }
   const keyMatches = found.apiKey !== null && found.apiKey === want.apiKey;
   const ok = normUrl(found.baseUrl) === normUrl(want.baseUrl) && keyMatches;
-  return { state: ok ? "ok" : "stale", baseUrl: found.baseUrl, keyMatches };
+  return { state: ok ? "ok" : "stale", baseUrl: found.baseUrl, expectedBaseUrl, keyMatches };
 }
 
 /** 从 YAML 块体文本抓取标量。 */

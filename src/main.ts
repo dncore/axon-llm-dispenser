@@ -9,6 +9,8 @@ import { BACKUP_KEEP_AUTO } from "./core/backup";
 import { claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
+import { maskToken } from "./core/util";
+import type { AgentInventory, ProviderEntry } from "./core/provider-inventory";
 import { fallbackAutostartChecked } from "./core/autostart";
 // 开机自启(macOS LaunchAgent / Windows 注册表),状态由系统侧查询,不入 AppConfig。
 import { enable as autostartEnable, disable as autostartDisable, isEnabled as autostartIsEnabled } from "@tauri-apps/plugin-autostart";
@@ -117,6 +119,7 @@ function build(): void {
     h("h2", { class: "tools-title" }, [
       "工具接入",
       h("div", { class: "tools-title-right" }, [
+        h("button", { id: "btn-agent-inventory", class: "btn btn-tool", type: "button", title: "查看各 Agent 的接入详情、当前 provider 与同凭据重复项" }, ["详情"]),
         h("button", { id: "btn-refresh-all-models", class: "btn btn-tool", type: "button", title: "刷新全部模型列表(仅更新各 Agent 的模型条目,不改 base_url / 密钥 / 默认模型)" }, ["刷新"]),
         h("button", { id: "btn-upgrade-all", class: "btn-upgrade-all", type: "button", title: "升级全部(有新版本的 Agent)" }, ["升级"]),
         helpTipIcon(),
@@ -886,19 +889,19 @@ async function detectAgentConfigOne(tool: string): Promise<void> {
   try {
     const r = await flows.detectAgentConfig(tool, config);
     dot.classList.remove("checking");
+    const actual = r.baseUrl ?? "(无)";
+    const expected = r.expectedBaseUrl ?? "(无)";
     if (r.state === "ok") {
       dot.classList.add("ok");
-      dot.title = "已配置且一致:provider 的 baseUrl 与 Key 同当前网关配置(点击重新检测)";
+      dot.title = `已配置且一致: baseUrl=${actual} / 期望 ${expected} / Key 一致(点击重新检测)`;
+    } else if (r.state === "stale") {
+      dot.classList.add("stale");
+      dot.title = `配置不一致: 实际 baseUrl=${actual} / 期望 ${expected} / Key ${r.keyMatches ? "一致" : "不一致"}(点击重新检测)`;
     } else {
-      if (r.state === "stale") {
-        dot.classList.add("stale");
-        dot.title = `检测到 provider 但配置不一致: baseUrl=${r.baseUrl ?? "(无)"},Key ${r.keyMatches ? "一致" : "不一致"}(点击重新检测)`;
-      } else {
-        dot.classList.add("missing");
-        dot.title = config.baseUrl
-          ? "未检测到本 app 写入的 provider(点击重新检测)"
-          : "未保存网关配置,无法检测(点击重新检测)";
-      }
+      dot.classList.add("missing");
+      dot.title = r.expectedBaseUrl
+        ? `未检测到本 app 写入的 provider;期望 baseUrl=${expected}(点击重新检测)`
+        : "未保存网关配置,无法检测(点击重新检测)";
     }
   } catch {
     dot.classList.remove("checking");
@@ -915,6 +918,209 @@ async function detectAgentConfigs(): Promise<void> {
     dot?.addEventListener("click", () => void detectAgentConfigOne(tool)); // 点击徽标强制重检
     void detectAgentConfigOne(tool);
   }
+}
+
+/** 可在弹窗里“设为当前”的工具(有明确 active 选择器)。 */
+const INVENTORY_ACTIVE_SWITCH = new Set(["codex", "reasonix", "dsh", "pi", "opencode", "hermes"]);
+
+function inventoryBadge(text: string, kind: "active" | "app" | "dup" | "warn" | "muted" | "key"): El {
+  return h("span", { class: `inventory-badge inventory-badge-${kind}` }, [text]);
+}
+
+function inventoryStatus(inv: AgentInventory): { text: string; kind: "ok" | "warn" | "missing" } {
+  if (inv.entries.length === 0) return { text: "未配置", kind: "missing" };
+  const active = inv.entries.find((e) => e.active);
+  if (inv.activeName && !active) return { text: "当前 provider 未找到", kind: "warn" };
+  if (active && !active.matchesCurrent) return { text: "当前使用其它凭据", kind: "warn" };
+  if (inv.duplicateCount > 1) return { text: `${inv.duplicateCount} 个同凭据`, kind: "warn" };
+  if (inv.duplicateCount === 1) return { text: "已一致", kind: "ok" };
+  return { text: "未匹配当前网关", kind: "missing" };
+}
+
+/** 方案 B:接入详情弹窗。只读检测;清理/切换必须二次确认并备份。 */
+function openInventoryModal(): void {
+  readFields();
+  if (!config.baseUrl || !config.apiKey) {
+    notify("请先填写并保存网关 Base URL 与 API Key,再查看接入详情", "error");
+    return;
+  }
+  clearOverlays();
+  let inventories: AgentInventory[] = [];
+  const selections = new Map<string, Set<string>>();
+
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const modal = h("div", { class: "modal inventory-modal" }, []);
+  const summary = h("div", { class: "inventory-summary" }, ["检测中…"]);
+  const list = h("div", { class: "inventory-list" }, []);
+  const refreshBtn = h("button", { class: "btn btn-tool", type: "button" }, ["全部重检"]);
+  const closeBtn = h("button", { class: "btn btn-tool", type: "button" }, ["关闭"]);
+  modal.append(
+    h("h3", {}, ["接入详情"]),
+    h("div", { class: "modal-sub" }, [`当前网关: ${config.baseUrl} · Key ${maskToken(config.apiKey)}。只读检测；清理/切换前会确认并备份`]),
+    summary,
+    list,
+    h("div", { class: "modal-footer" }, [refreshBtn, closeBtn]),
+  );
+  overlay.append(modal);
+  document.body.append(overlay);
+  document.body.classList.add("modal-open");
+
+  const close = (): void => {
+    overlay.remove();
+    document.body.classList.remove("modal-open");
+  };
+  closeBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  refreshBtn.addEventListener("click", () => void load());
+
+  async function load(): Promise<void> {
+    summary.textContent = "检测中…";
+    list.replaceChildren(h("div", { class: "log-empty" }, ["正在读取各 Agent 配置…"]));
+    try {
+      inventories = await flows.agentInventories(config);
+    } catch (e) {
+      summary.textContent = "检测失败";
+      list.replaceChildren(h("div", { class: "log-empty" }, [`检测失败: ${e}`]));
+      return;
+    }
+    summary.textContent = `${inventories.filter((i) => i.duplicateCount > 1).length} 个 Agent 存在同凭据多 provider；勾选后可清理（只删同 baseUrl+Key、非当前、非本 app 名称的条目）`;
+    render();
+  }
+
+  function entryRow(inv: AgentInventory, e: ProviderEntry): El {
+    const row = h("div", { class: "inventory-entry" }, []);
+    const cb = h("input", { type: "checkbox" });
+    const sel = selections.get(inv.tool) ?? new Set<string>();
+    cb.checked = sel.has(e.name);
+    cb.disabled = !e.removable;
+    cb.title = e.removable ? "选中后点「清理选中」删除该 provider（会先备份）" : e.reason ?? "不可删除";
+    cb.addEventListener("change", () => {
+      const s = selections.get(inv.tool) ?? new Set<string>();
+      if (cb.checked) s.add(e.name);
+      else s.delete(e.name);
+      selections.set(inv.tool, s);
+      const btn = document.getElementById(`inventory-cleanup-${inv.tool}`) as HTMLButtonElement | null;
+      if (btn) {
+        btn.textContent = `清理选中 (${s.size})`;
+        btn.disabled = s.size === 0;
+      }
+    });
+    row.append(cb, h("span", { class: "inventory-entry-name" }, [e.name]));
+    row.append(h("span", { class: "inventory-entry-url" }, [e.baseUrl ?? "(未读到 baseUrl)"]));
+    row.append(
+      inventoryBadge(
+        e.apiKey === null ? "Key 未读到" : e.matchesCurrent ? "Key 一致" : "Key 不一致",
+        e.apiKey === null || !e.matchesCurrent ? "key" : "muted",
+      ),
+    );
+    if (e.active) row.append(inventoryBadge("当前使用", "active"));
+    if (e.appName) row.append(inventoryBadge("本 app 名称", "app"));
+    if (e.matchesCurrent) row.append(inventoryBadge("同凭据", "dup"));
+    if (e.refs !== null && e.refs > 0) row.append(inventoryBadge(`引用 ${e.refs}`, "warn"));
+    if (e.modelCount !== null) row.append(inventoryBadge(`模型 ${e.modelCount}`, "muted"));
+    if (!e.removable && e.reason) row.append(h("span", { class: "inventory-note" }, [e.reason]));
+    return row;
+  }
+
+  function render(): void {
+    list.replaceChildren();
+    for (const inv of inventories) {
+      const selSet = selections.get(inv.tool);
+      if (selSet) {
+        for (const n of [...selSet]) {
+          if (!inv.entries.some((e) => e.name === n && e.removable)) selSet.delete(n);
+        }
+      }
+      const card = h("div", { class: "inventory-agent" }, []);
+      const st = inventoryStatus(inv);
+      card.append(
+        h("div", { class: "inventory-head" }, [
+          h("div", {}, [
+            h("strong", {}, [inv.label]),
+            h("div", { class: "inventory-path" }, [inv.configPaths.length > 0 ? inv.configPaths.join(" · ") : "(无配置文件)"]),
+          ]),
+          inventoryBadge(st.text, st.kind === "ok" ? "app" : st.kind === "warn" ? "warn" : "key"),
+        ]),
+      );
+
+      const active = inv.entries.find((e) => e.active);
+      card.append(
+        h("div", { class: "inventory-line" }, [
+          `当前使用: ${inv.activeName ?? "无显式选择"}`,
+          ...(active ? [` · ${active.baseUrl ?? "(未读到 baseUrl)"}`, ` · Key ${active.apiKey === null ? "未读到" : active.matchesCurrent ? "一致" : "不一致"}`] : []),
+        ]),
+      );
+      const app = inv.entries.find((e) => e.appName);
+      const appLabel = inv.tool === "workbuddy" || inv.tool === "codebuddy" ? config.displayName || config.provider : config.provider;
+      card.append(
+        h("div", { class: "inventory-line" }, [
+          `本 app 名称: ${appLabel}${app ? "（已写入）" : "（未写入）"}`,
+          ...(inv.expectedBaseUrl ? [` · 期望 baseUrl: ${inv.expectedBaseUrl}`] : []),
+        ]),
+      );
+      if (inv.entries.length > 0) {
+        const same = inv.entries.filter((e) => e.matchesCurrent);
+        if (same.length > 1) card.append(h("div", { class: "inventory-line inventory-warn" }, [`⚠ ${same.length} 个同凭据 provider`]));
+        else if (same.length === 0) card.append(h("div", { class: "inventory-line inventory-muted" }, ["未发现与当前网关同凭据的 provider"]));
+        const rows = h("div", { class: "inventory-entries" }, []);
+        for (const e of inv.entries) rows.append(entryRow(inv, e));
+        card.append(rows);
+      } else {
+        card.append(h("div", { class: "inventory-line inventory-muted" }, ["未检测到 provider"]));
+      }
+      if (inv.note) card.append(h("div", { class: "inventory-note" }, [inv.note]));
+
+      const actions = h("div", { class: "inventory-actions" }, []);
+      const cfgBtn = h("button", { class: "btn btn-tool", type: "button", title: "走该工具原有的配置流程" }, ["重配"]);
+      cfgBtn.addEventListener("click", () => {
+        close();
+        document.getElementById(`btn-${inv.tool}-config`)?.click();
+      });
+      actions.append(cfgBtn);
+
+      if (app && app.matchesCurrent && !app.active && INVENTORY_ACTIVE_SWITCH.has(inv.tool)) {
+        const setBtn = h("button", { class: "btn btn-tool", type: "button", title: `把 ${appLabel} 设为当前 provider（只改选择器）` }, [`将 ${appLabel} 设为当前`]);
+        setBtn.addEventListener("click", () =>
+          void run(`设为当前(${inv.label})`, async () => {
+            const r = await flows.setActiveAgentProvider(inv.tool, config.provider, config);
+            log(r.lines);
+            notify(`已将 ${inv.label} 的当前 provider 设为 ${appLabel}`, "info");
+            void detectAgentConfigOne(inv.tool);
+            await load();
+          }),
+        );
+        actions.append(setBtn);
+      }
+
+      const sel = selections.get(inv.tool) ?? new Set<string>();
+      const cleanupBtn = h("button", { id: `inventory-cleanup-${inv.tool}`, class: "btn btn-tool", type: "button" }, [`清理选中 (${sel.size})`]);
+      cleanupBtn.disabled = sel.size === 0;
+      cleanupBtn.addEventListener("click", () => {
+        const names = [...(selections.get(inv.tool) ?? new Set<string>())];
+        if (names.length === 0) return;
+        confirmDialog(
+          `将从「${inv.label}」删除 provider: ${names.join(", ")}。\n配置: ${inv.configPaths.join(" · ") || "(未找到配置文件)"}\n只删除与当前网关 baseUrl+Key 完全一致、且未被引用的条目；删除前会备份。确认?`,
+          () => {
+            void run(`清理(${inv.label})`, async () => {
+              const r = await flows.cleanupAgentProviders(inv.tool, names, config);
+              log(r.lines);
+              notify(`已清理 ${inv.label}: ${names.join(", ")}`, "info");
+              selections.delete(inv.tool);
+              void detectAgentConfigOne(inv.tool);
+              await load();
+            });
+          },
+        );
+      });
+      actions.append(cleanupBtn);
+      card.append(actions);
+      list.append(card);
+    }
+  }
+
+  void load();
 }
 
 // ---------------------------------------------------------------------------
@@ -2064,6 +2270,8 @@ function bind(): void {
   $("btn-hermes-refresh").addEventListener("click", refreshOne("hermes", "Hermes", flows.planRefreshHermes));
 
   // 全局:刷新全部已接入 agent 的模型列表(单点失败不中断)
+  $("btn-agent-inventory").addEventListener("click", () => openInventoryModal());
+
   $("btn-refresh-all-models").addEventListener("click", () =>
     void run("刷新全部模型列表", async () => {
       readFields();
