@@ -1683,6 +1683,33 @@
         "xhigh": "high"
       }
     },
+    "step-5": {
+      "name": "Step 5 (StepFun)",
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "reasoning": true,
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 7,
+        "output": 20,
+        "cacheRead": 0.7,
+        "cacheWrite": 0
+      },
+      "compat": {
+        "supportsReasoningEffort": true
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": "low",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh"
+      }
+    },
     "step-5-preview": {
       "name": "Step 5 Preview (StepFun)",
       "contextWindow": 1048576,
@@ -1695,7 +1722,7 @@
       "cost": {
         "input": 7,
         "output": 20,
-        "cacheRead": 0.35,
+        "cacheRead": 0.7,
         "cacheWrite": 0
       },
       "thinkingLevelMap": {
