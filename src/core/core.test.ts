@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { deriveKeyRef, buildResolvedModels, isKnownModel, gatewayOverlayFor, gatewayThinkingDisabled } from "./models";
-import { patchCodexConfigToml, patchCodexCatalog, removeModelProviderSections, renderCodexModelsJson, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_MAX_LISTED_MODELS, CODX_PROXY_DEFAULT_PORT, CODX_PROXY_CONVERT_PATTERN } from "./codex";
+import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, removeModelProviderSections, renderCodexModelsJson, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_MAX_LISTED_MODELS, CODX_PROXY_DEFAULT_PORT, CODX_PROXY_CONVERT_PATTERN } from "./codex";
 import { fallbackAutostartChecked } from "./autostart";
 import { patchReasonixProvider, patchReasonixServeAuth } from "./reasonix";
 import { patchDshProvider, patchDshDefaultModel, removeDshOtherProviders, upsertDshCredentialYaml } from "./dsh";
@@ -553,6 +553,50 @@ describe("Codex 账号模式(官方账号 / 自建网关)", () => {
     const once = patchCodexConfigToml(custom, { ...input, account: "official" }).text;
     const twice = patchCodexConfigToml(once, { ...input, account: "official" }).text;
     expect(twice).toBe(once);
+  });
+});
+
+describe("Codex 代理开关只改 base_url", () => {
+  const text = [
+    'model = "gpt-6-luna"',
+    'model_provider = "gw-a"',
+    "",
+    "[model_providers.gw-a]",
+    'name = "gw-a"',
+    'base_url = "https://gw.example/v1"',
+    'wire_api = "responses"',
+    "# 用户注释保留",
+    'experimental_bearer_token = "sk-x"',
+    "",
+  ].join("\n");
+
+  it("开关开启:只把本 app provider 的 base_url 改成代理地址", () => {
+    const r = patchCodexProviderBaseUrl(text, "gw-a", "http://localhost:17321/api/v1");
+    expect(r.found).toBe(true);
+    expect(r.changed).toBe(true);
+    expect(r.text).toContain('base_url = "http://localhost:17321/api/v1"');
+    expect(r.text).toContain('experimental_bearer_token = "sk-x"');
+    expect(r.text).toContain("# 用户注释保留");
+    expect(r.text).toContain('model = "gpt-6-luna"');
+  });
+
+  it("已是目标端点时不产生改动(避免无谓写盘/备份)", () => {
+    const r = patchCodexProviderBaseUrl(text.replace("https://gw.example/v1", "http://localhost:17321/api/v1"), "gw-a", "http://localhost:17321/api/v1");
+    expect(r.found).toBe(true);
+    expect(r.changed).toBe(false);
+  });
+
+  it("未找到 provider 段:原样返回,交给「配置」写入", () => {
+    const r = patchCodexProviderBaseUrl('model = "gpt-6-luna"\n', "gw-a", "http://localhost:17321/api/v1");
+    expect(r.found).toBe(false);
+    expect(r.changed).toBe(false);
+    expect(r.text).toBe('model = "gpt-6-luna"\n');
+  });
+
+  it("其它 provider 段不受影响", () => {
+    const both = text + '\n[model_providers.other]\nbase_url = "https://other.example/v1"\n';
+    const r = patchCodexProviderBaseUrl(both, "gw-a", "http://localhost:17321/api/v1");
+    expect(r.text).toContain('[model_providers.other]\nbase_url = "https://other.example/v1"');
   });
 });
 
@@ -1110,6 +1154,7 @@ describe("grok 状态与配置提取", () => {
 
 import {
   applyTextOps,
+  parseJsonc,
   planManagedKeyUpserts,
   scanYamlListItems,
   type TextOp,
@@ -1119,6 +1164,31 @@ import { patchOmpModelsList } from "./omp";
 import { patchOpenCodeModels } from "./opencode";
 import { patchReasonixModels } from "./reasonix";
 import { patchGrokModels } from "./grok";
+
+describe("parseJsonc(容忍注释与尾逗号)", () => {
+  it("解析注释、尾逗号与空行", () => {
+    const text = `{
+      // 行注释
+      "env": {
+        "A": "1",
+        /* 块注释 */
+        "B": "2",
+      },
+      "list": [1, 2,],
+    }`;
+    expect(parseJsonc(text)).toEqual({ env: { A: "1", B: "2" }, list: [1, 2] });
+  });
+
+  it("字符串里的 // 与尾逗号文本不被误处理", () => {
+    const text = '{"url": "https://a.example/x", "note": "a, }", "n": 1,}';
+    expect(parseJsonc(text)).toEqual({ url: "https://a.example/x", note: "a, }", n: 1 });
+  });
+
+  it("真正非法的 JSON 仍然抛错", () => {
+    expect(() => parseJsonc('{"a": }')).toThrow();
+    expect(() => parseJsonc('{"a": 1')).toThrow();
+  });
+});
 
 describe("文本原语(区间操作)", () => {
   it("applyTextOps 从后往前应用;同 start 时按输入顺序(删除先于插入)", () => {

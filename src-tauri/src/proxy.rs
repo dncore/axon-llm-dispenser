@@ -2461,7 +2461,7 @@ pub fn probe_with_default_proxy(url: &str) -> bool {
 }
 
 /// 本机 LAN IPv4(优先 en0/en1;失败返回 None)。
-fn lan_ip() -> Option<String> {
+pub(crate) fn lan_ip() -> Option<String> {
     for iface in ["en0", "en1", "en2", "eth0", "eth1"] {
         if let Ok(out) = Command::new("ipconfig").arg("getifaddr").arg(iface).output() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();

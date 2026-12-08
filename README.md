@@ -20,21 +20,35 @@
 
 ## 功能
 
-### 连接设置（单套网关 + Codex 账号模式）
+### 连接管理（多套网关 + Codex 账号模式）
 
-- **一套网关配置**：baseUrl / API Key / Anthropic 端点 / 模型列表一份；写入按**每个 Agent 卡片上的「配置」按钮**各自进行（Claude 沿用 settings.json 现有角色映射，Codex 自动处理转换代理与可见模型）
-- **Codex 卡片上的「官方账号 / 自建网关」二选一**（本项目唯一与 Codex 专属语义相关的开关）
+主界面**不再常驻连接表单**：header 左侧只保留一个红绿灯 + **当前配置名**（地址与 Key 情况在悬停提示里），点它打开「连接管理」弹层。首次启动或连接不完整时自动打开；拉取模型遇到 401/403 也会自动弹出。
+
+- **多套连接（profile）**：每套由你创建、彼此平级，没有预置模式；含 Provider 名 / **配置名（即显示名，header 与各工具都用它；可留空，留空则用 Provider 名）** / Base URL / API Key / Anthropic 端点 / 模型列表；列表里点一条展开详情维护，`当前` 标记的那套供所有 Agent 使用。新建、保存、设为当前、删除都在弹层里完成
+- **必填校验**：保存 / 连接并保存 / 设为当前前会校验 Provider 名、Base URL（须 http(s)://）、API Key，缺项标红并聚焦；配置名可留空；至少保留一套连接，不能删空
+- **连接并保存**：拉取 `/models` 成功后才设为当前；**设为当前**：只切换不重拉；**保存**：只落盘不切换；**删除**：删掉这一套（各 Agent 已写入的配置不受影响）
+- 切换连接或保存连接后 Codex / Claude 转换代理会按新网关自动重启（`upstream` 变化即重启）；各 Agent 需要重新点「配置 / 同步」才会写入新连接
+- 写入按**每个 Agent 卡片上的「配置」按钮**各自进行（Claude 沿用 settings.json 现有角色映射，Codex 自动处理转换代理与可见模型）
+- **Codex 行右侧的「官方账号 / 自建网关」二选一**（切换需二次确认）
   - **自建网关**（默认）：config.toml 写 `model_provider` / 顶层 `model` / `model_catalog_json`，经本机转换代理指向你填的网关
-  - **官方账号**：撤掉上面三样（`model_provider` 置 `openai`），Codex 走 ChatGPT 登录 + 自带模型目录；`[model_providers.*]` 段保留，随时切回
-- **Provider 名 / 显示名**：写入各工具的路由名与展示名（默认 `axon` / `Axon`）；用过的名字会记进 `knownProviders`（改名后旧产物仍能被认出并清理）
+  - **官方账号**：撤掉上面三样（`model_provider` 置 `openai`），Codex 走 ChatGPT 登录 + 自带模型目录；`[model_providers.*]` 段保留，随时切回。该模式下行内「代理」开关隐藏、转换代理进程停止
+- **行内「代理」开关**（Codex / Claude 各一个，不再放 header）；**开关与 Agent 写入的端点强绑定**：切换开关会立即改写已写入的端点（Codex 只改本 app provider 段的 `base_url`，Claude 改写 `ANTHROPIC_BASE_URL`），未写入过则等点「配置」时按当前开关写入；连接表单在代理开启时显示「写入 Agent 的端点」提示，网关 Base URL 始终是代理上游、不会被开关改写
+  - **Codex 代理**（默认开，`localhost:17321`）：Responses→Chat 转换，解决网关 `/responses` 不执行工具调用的问题
+  - **Claude 代理**（默认关，`localhost:17322`）：Anthropic Messages→Chat 转换；网关没有 `/api/anthropic` 或需要用网关模型跑 Claude Code 时打开。模型映射沿用「Claude 配置」弹窗里的角色映射：代理会去掉 `[1m]/[200k]` 后缀，并把 `claude-*-opus/sonnet/haiku/fable` 按 `ANTHROPIC_DEFAULT_*_MODEL` 解析成网关模型；已配置过 Claude 时开关会同步改写 `ANTHROPIC_BASE_URL`
+- **Provider 名 / 配置名**：写入各工具的路由名与展示名（默认 `axon` / `Axon`；配置名就是显示名）；用过的名字会记进 `knownProviders`（改名后旧产物仍能被认出并清理）
 - **Base URL / API Key**：你的 OpenAI 兼容网关地址与凭据；API Key 输入框带 👁 明文/密文切换
-- **Anthropic 端点**（Claude 用，可留空自动推导 `/api/v1 → /api/anthropic`）
-- 「测试」：`GET /models` 拉取模型并**自动保存配置**；标题行红绿点实时指示连接状态（灰=未测试 / 蓝脉冲=连接中 / 绿=成功 / 红=失败）
-- 「保存」：只落盘配置（不拉模型）；「删除」：清除保存的网关配置（config.json），表单恢复初始状态
-- 配置保存后重启自动加载并**自动拉取模型列表**（模型列表持久化，刷新不丢）
-- **历史配置自动迁移**：早期单套配置原样沿用；一度出现过的「多 Provider」配置首次启动收敛为**当前激活的那一套**（其余配置随之删除，它们写进 Codex 的残留由下方「归属与残留清理」规则清理）
+- **Anthropic 端点**（Claude 直连用，可留空自动推导 `/api/v1 → /api/anthropic`；开启 Claude 代理时该字段不生效，端点指向本机代理）
+- **左侧模型列表跟随右侧 Agent**：点某个 Agent 行，标题变为「模型列表 · Codex」，左列顶部直接显示该 Agent 的**配置状态**（结论 + 实际/期望端点，鉴权只在**不一致**时提示；详细字段折叠在「详细状态」里，可单独刷新），与模型列表之间有分割线；下方列出**已写入的模型**（Claude 标注角色；Codex 只列 `visibility != hide` 的生效模型；其它 Agent 读各自配置文件）；点 app 空白处或「重新拉取」还原全量网关模型
+- **在左侧增删改已配置模型**：Agent 视角支持添加（回车/「添加」）、改 id（✎）与删除（×）。「添加模型」工具条固定在模型列表顶部（列表滚动时不移动，状态区单独滚动）。改动先落在草稿（行数实时变化），点「保存」时先算变更并**二次确认**才写盘；删除同样先二次确认且只改草稿。「撤销」放弃未保存的修改。保存走各 Agent 的「仅更新模型列表」逻辑，不改 base_url / 密钥 / 默认模型，外部改动过自动备份 `.bak-*`。Claude（角色映射）与 cordis 形态的 dsh（`cordis.patch.yml`）为只读并说明原因
+- **Pi 的接入检测兼容 pi-agent-dispenser**：插件把自定义网关写在 `~/.pi/agent/custom-providers.json`（不在 Pi 的 `models.json`），且 provider 名可能与本 app 不同——检测会按 **baseUrl 是否一致** 认作已接入，名称相同时直接认；状态弹窗会注明「由 pi-agent-dispenser 管理」
+- **「状态」改为弹窗**：先给结论（已接入 / 待更新 / 未接入）与实际/期望端点、鉴权是否一致，再把状态字段逐条排版（状态词转彩色标签、去掉开发者措辞），原始输出折叠在底部供排查；不再刷底部终端日志
+- **每个 Agent 的「详情」**：打开其配置文件的编辑器（多文件用页签切换），带行号、等宽字体与滚动同步；保存前按格式校验（JSON / JSONC / TOML / YAML / ENV），不合法时输入框标红并给出「第几行第几列 + 原始错误」，不写盘；合法才写，外部改动过自动备份 `.bak-*`。Claude 的 `settings.json` 允许注释与尾逗号（JSONC），不会再因为一条尾逗号读不到配置
+- **工具接入的全局操作**（接入详情 / 同步模型 / 升级）独立成一条工具栏，与 Agent 列表分开，不再像列表表头
+- header 红绿灯实时指示连接状态（灰=未测试 / 蓝脉冲=连接中 / 绿=成功 / 红=失败）
+- 配置保存后重启自动加载并**自动拉取当前连接的模型列表**（模型列表按 profile 持久化，切换不丢）
+- **历史配置自动迁移**：早期单套配置自动变成一条 profile；0.5.2x 的多 Provider 配置逐条保留，不再收敛
 
-### 模型列表（左侧全高卡片）
+### 模型列表（右侧全高卡片）
 
 - 拉取 `/models`，每行展示 **模型 ID + 上游厂商**（`owned_by`，如 DeepSeek / 阿里百炼 / Kimi）
 - **「无思考」标记**：命中「网关兼容层」且该网关下**确实拿不到思考输出**的模型会标红提示，自动挑选默认模型时跳过（显式配置的默认模型不受影响）。2026-10-10 复测后**当前没有模型被标**：`gpt-6-luna` 的 tools×reasoning 互斥已不成立（带工具也能思考），两个 Sol 模型是「关不掉思考」而不是「拿不到思考」
@@ -47,7 +61,7 @@
 |------|------|
 | **Codex** | `~/.codex/config.toml` + `models.json`（responses 协议） |
 | **Reasonix** | `~/.reasonix/config.toml` `[[providers]]` + `.env`，支持生成 / 关闭固定鉴权 Token |
-| **DeepSeek Harness** | `~/.dsh/settings.yaml`（`llm-pi-ai.providers` + `agent-default-model`）+ `.credentials.yaml` |
+| **DeepSeek Harness** | `~/.dsh/settings.yaml`（`llm-pi-ai.providers` + `agent-default-model`）+ `.credentials.yaml`；新版 dsh 的 `~/.dsh/cordis.patch.yml`（`- id: llm-pi-ai` → `config.providers`）只读识别接入状态与模型，写入仍走官方 settings 形态 |
 | **Claude Code** | `~/.claude/settings.json` 的 `env` 块，**角色模型映射弹窗** |
 | **Pi agent** | `~/.pi/agent/models.json`（`providers`）+ `settings.json`（defaultProvider/Model） |
 | **Oh My Pi (omp)** | `~/.omp/agent/models.yml`（`providers`）+ `config.yml`（`modelRoles.default`） |
@@ -57,25 +71,25 @@
 | **CodeBuddy** | `~/.codebuddy/models.json` 对象信封（`models` + `availableModels`），条目 schema 同上；`availableModels` 已存在且非空时自动追加本次模型 id（空/缺省 = 下拉显示全部）；项目级 `<workspace>/.codebuddy/models.json` 优先于用户级 |
 | **Hermes** | `~/.hermes/config.yaml` 的 `providers.<name>`（`base_url` + `api_key` 明文 + `transport: chat_completions`（已有 `api_mode` 则沿用）+ 每模型 `context_length`、`supports_vision`）+ `model.provider` / `model.default`；`auxiliary.*` 各槽位与 `fallback_providers` 不动 |
 
-每个 Agent 有**两个状态图标**（均可点击重检；WorkBuddy / CodeBuddy 是桌面应用、没有 CLI，安装图标置灰不参与检测）：
+每个 Agent 行内只保留**安装图标**（WorkBuddy / CodeBuddy 是桌面应用、没有 CLI，置灰不参与检测）：
 
 - 📦 **安装检测**：绿=已检测到 CLI，灰=未检测到（PATH + 各官方安装方式的常见目录，兼容 macOS/Windows/Linux）
-- 🎚 **配置一致性**：绿=写入的 provider 与当前网关 baseUrl/Key 一致，橙=不一致，灰=未配置；「配置」操作成功后自动重检。tooltip **始终显示实际/期望 baseUrl 与 Key 是否一致**（绿/橙/灰都可见）
+- **配置状态**不再占用工具列表的一列：选中 Agent 后显示在左侧模型卡片顶部（`已接入` / `待更新` / `未接入` + 实际/期望端点，鉴权只在**不一致**时提示），详细字段折叠在「详细状态」里。「配置」操作成功后自动重检；待更新的行会把「配置」按钮高亮。
 
-每行右侧是**两字文字按钮**（悬停有完整说明，卡片标题行的「?」列出全部）：**配置**（写入接入配置）、**刷新**（仅更新模型列表）、**选模**（Codex 可见模型）、**状态**（查看现有配置）、**还原**（从备份恢复）；Reasonix 另有**生成**（鉴权 Token）/ **关闭**（鉴权）。Codex 卡片上的「自建网关 / 官方账号」单独占一行，避免与动作按钮挤在一起折行。
+每行只显示高频动作（悬停有完整说明，卡片标题行的「?」列出全部）：**配置** + **同步**（仅更新模型列表；Claude / Pi 为**状态**）；**选模**、**状态**、**还原**、**生成鉴权 Token**（Reasonix）、**关闭鉴权**等低频/破坏性动作收进行尾的「⋯」菜单。Codex 的「自建网关 / 官方账号」并入同一行右侧操作区，不再单独占第二行。
 
-标题行另有「**详情**」= **接入详情**：一次列出 11 个 Agent 的实际/期望 baseUrl、当前启用 provider、本 app 名称，以及所有同凭据（baseUrl+Key 相同）的 provider。可勾选清理非当前、非本 app 名称的重复项（清理前备份；Grok 还会保护被 `[model.*]` 引用的 provider）；对 Codex / Reasonix / dsh / Pi / OpenCode / Hermes 可一键把本 app 名称设为当前 provider，再清理旧名称。
+标题行另有「**接入详情**」：一次列出 11 个 Agent 的实际/期望 baseUrl、当前启用 provider、本 app 名称，以及所有同凭据（baseUrl+Key 相同）的 provider。可勾选清理非当前、非本 app 名称的重复项（清理前备份；Grok 还会保护被 `[model.*]` 引用的 provider）；对 Codex / Reasonix / dsh / Pi / OpenCode / Hermes 可一键把本 app 名称设为当前 provider，再清理旧名称。
 
-### 刷新模型（仅更新模型列表）
+### 同步模型（仅更新模型列表）
 
-除 Claude Code（无模型列表）外的接入工具（Codex / dsh / omp / Reasonix / OpenCode / Grok / WorkBuddy / CodeBuddy / Hermes）各有一个「**刷新**」按钮，
-标题行还有一个「**刷新**」= 刷新全部模型列表（一次刷新所有已接入的 Agent，未接入的自动跳过，单个失败不中断）：
+除 Claude Code（无模型列表）外的接入工具（Codex / dsh / omp / Reasonix / OpenCode / Grok / WorkBuddy / CodeBuddy / Hermes）各有一个「**同步**」按钮，
+标题行还有一个「**同步模型**」= 同步全部模型列表（一次同步所有已接入的 Agent，未接入的自动跳过，单个失败不中断）：
 
 - 只写**模型派生部分**，`base_url` / API Key / 默认模型 / provider 元数据一概不动：
   Codex 只写 `models.json`（不碰 config.toml、不重启转换代理）；dsh / omp 只改 `providers.<name>` 的 `models`；
   Reasonix 只改 `models` + `model_overrides`；OpenCode 只改 `provider.<name>.models`；Grok 只改 `[model.<id>]` 块（default 失效时修正）；
   WorkBuddy / CodeBuddy 只合并模型条目（`url` / `apiKey` 沿用文件现值）；Hermes 只改 `providers.<name>.models`（`model.default` 失效时修正）
-- 模型来源 = 左侧**当前模型列表**（Doubao 过滤开关生效）；需要网关最新列表时先点模型卡片标题行的「刷新」拉取
+- 模型来源 = 右侧**当前模型列表**（Doubao 过滤开关生效）；需要网关最新列表时先点模型卡片标题行的「重新拉取」
 - 条目按 id 识别：新增写入、已有条目只更新管理字段、**网关已下架的条目移除**（非本工具写入的条目/模型块原样保留）
 - **内容无变化时不写盘、不产生备份**；写入前的确认框会列出具体变更
 - **Codex 可见模型上限 8 个**（`visibility="list"`，ChatGPT/Codex 客户端模型列表超过该数量会渲染错乱）：
@@ -93,7 +107,7 @@
 - 模型条目按 id 识别合并；归属本工具的条目在网关下架后会随同步移除，**非本工具写入的条目/模型块一律保留**
   （Codex `models.json` 按 description 前缀识别归属，Grok 按 `model_provider` 识别，WorkBuddy / CodeBuddy 按条目 `vendor` 识别归属——**同 id 的外部条目跳过不覆盖**，Hermes 按 `providers.<name>` 识别归属，其余按模型列表归属）
 - **归属与残留清理**：Codex 目录条目按 `<provider 名>: …` 前缀 + **本 app 家族署名尾**（`— openai-compatible gateway` / `— /responses OK` / `— /responses not selected`）判定归属。**三个条件同时满足**才清理：① 署名属本 app 家族 ② 该 provider 名既不是当前值、也不在 `knownProviders` 里（典型：那套配置已被删）③ 该模型已不在网关模型列表。同时移除 config.toml 里对应的 `[model_providers.<name>]` 残留段。用户手写、或没有本 app 署名的条目/段一概不动
-- 全量「配置」与「刷新」遵循同一套规则；密钥文件（`.env` / `auth.json` / `.credentials.yaml`）不备份、固定 0600
+- 全量「配置」与「同步」遵循同一套规则；密钥文件（`.env` / `auth.json` / `.credentials.yaml`）不备份、固定 0600
 
 ### 升级 / 安装（按现有安装方式）
 
@@ -145,7 +159,7 @@ canonical 模型表（gist）只记**模型官方规格**；某些网关/渠道�
 |---|---|---|
 | Codex（自建网关） | ✅ 能 | 转换代理全模型转 Chat；gpt-6 族按 id 发合规档位与 token 字段。官方账号模式下 Codex 不走本机代理，与它无关 |
 | pi / dsh / omp（pi-ai 系） | ✅ 能 | 配置按 id 写全档位表（luna：`off=none`、`minimal=low`、其余同名；Sol：`off/minimal=low`、`xhigh=max`），token 上限落到 `max_completion_tokens` |
-| Claude Code（`/api/anthropic`） | ✅ 能（2026-10-10 复测） | 直连网关 Anthropic 挂载实测：luna / gpt-6-sol / gpt-6.1-sol 带 `tools`（含 `thinking` 与 system 提示）均返回 `stop_reason=tool_use`。axon 不代理这条路径，结论只说明网关侧可用 |
+| Claude Code（`/api/anthropic`） | ✅ 能（2026-10-10 复测） | 直连网关 Anthropic 挂载实测：luna / gpt-6-sol / gpt-6.1-sol 带 `tools`（含 `thinking` 与 system 提示）均返回 `stop_reason=tool_use`。不开 Claude 代理时走这条直连；开启后改由本机 17322 代理转成 Chat Completions（模型按角色映射），网关没有 Anthropic 挂载时也能用 |
 | OpenCode / Grok CLI | ❓ 待复测 | 2026-09-29 的「发 `max_tokens`、不带 `reasoning_effort` → 400」是在旧约束下测的；10-10 复测显示该约束已大幅放宽（`max_tokens` 照收、省略 effort 多数可用），旧结论未复现，待重新抓包 |
 | Reasonix | ❓ 未验证 | 本机与 另一台机器 都未安装（无法抓包）；它的请求形状未知 |
 
@@ -170,6 +184,27 @@ canonical 模型表（gist）只记**模型官方规格**；某些网关/渠道�
 
 - 操作日志实时滚动输出；**拖拽把手调整高度**，把手上 chevron 按钮单击展开到半屏/收起
 
+### 调试模式与 MCP
+
+header 右侧的「调试」开关（默认关）会在 **127.0.0.1:17324** 起一个本地接口，供 MCP / 脚本读取 app 状态：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /health` | 版本、端口、可用动作 |
+| `GET /config[?reveal=1]` | 当前 `config.json`；默认把 API Key/Token 替换为掩码，`reveal=1` 返回原值 |
+| `GET /logs?limit=200` | 界面底部日志的最近 N 行（前端推送到后端环形缓冲） |
+| `GET /agents` | 各 Agent 配置检测快照（状态 / 实际与期望 baseUrl / Key 是否一致） |
+| `POST /action` + `GET /action/:id` | 触发白名单动作：`snapshot_agents` / `detect_agent` / `refresh_models` / `get_state` / `ping` |
+
+配套 MCP 服务器（无额外依赖，Node 18+）：
+
+```bash
+node scripts/axon-mcp.mjs --print-config
+# → {"mcpServers":{"axon":{"command":"node","args":["<repo>/scripts/axon-mcp.mjs"],"env":{"AXON_DEBUG_URL":"http://127.0.0.1:17324"}}}}
+```
+
+把输出贴进 Claude Code / 任意 MCP 客户端即可使用 `axon_health`、`axon_config`、`axon_logs`、`axon_agents`、`axon_action` 五个工具。接口只监听回环地址；关闭调试开关即停止监听。
+
 ## 截图
 
 > 以下为 **脱敏 mock 数据**渲染（不包含任何真实凭据）。
@@ -182,17 +217,17 @@ canonical 模型表（gist）只记**模型官方规格**；某些网关/渠道�
 |---|---|
 | ![配置确认](docs/screenshots/confirm.png) | ![备份还原](docs/screenshots/restore.png) |
 
-| 安装方式选择 |
+| 配置编辑器（行号 + 格式校验） |
 |---|
-| ![安装方式选择](docs/screenshots/install-methods.png) |
+| ![配置编辑器](docs/screenshots/cfg-editor.png) |
 
 ## 使用
 
-1. 打开应用，在「连接设置」填入 Provider 名、Base URL、API Key（可选填 Anthropic 端点）
-2. 点「测试」拉取模型列表（自动应用 Doubao 过滤并保存配置）
+1. 首次打开会自动弹出「连接管理」，填入 Provider 名、Base URL、API Key（可选填 Anthropic 端点）；之后点 header 的网关状态可随时打开
+2. 点「连接并保存」拉取模型列表（自动应用 Doubao 过滤并保存配置）
 3. 在「工具接入」点对应 Agent 的「**配置**」（Claude 会弹出角色映射）并确认，写入其官方配置文件；
-   只更新模型列表（不动 base_url / 密钥）时点该 Agent 的「刷新」，或标题行「刷新」一次全刷
-4. 换网关:改 Base URL / API Key → 「测试」拉模型 → 逐个 Agent 点「配置」改写;Codex 想临时用官方账号,点它卡片上的「官方账号」即可(切回点「自建网关」)
+   只更新模型列表（不动 base_url / 密钥）时点该 Agent 的「同步」，或标题行「同步模型」一次全同步
+4. 换网关:点 header 网关状态 → 在「连接管理」里切换或新建一套连接 → 「连接并保存」→ 逐个 Agent 点「配置」改写;Codex 想临时用官方账号,点它行右侧的「官方账号」即可(切回点「自建网关」)
 5. 安装图标变橙色 ↑ 时点击升级；未安装的 Agent 点击图标选择官方方式安装
 6. 需要时点「还原」从备份恢复（支持改名 / 删除 / 编辑备份内容 / 清理自动备份）
 

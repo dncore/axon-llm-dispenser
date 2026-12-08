@@ -23,6 +23,7 @@
 //   开放 off 档(网关侧表现为 400/REFUSAL)。故这里按模型表原样写入。
 
 import type { ResolvedModel, ThinkingLevel, ThinkingValue } from "./models";
+import { parseJsonc } from "./util";
 
 /** 被管理的两个客户端。 */
 export type BuddyKind = "workbuddy" | "codebuddy";
@@ -134,7 +135,7 @@ export function parseBuddyFile(text: string, kind: BuddyKind, path: string): Bud
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseJsonc(text);
   } catch (e) {
     throw new Error(`${path} 不是合法 JSON: ${e instanceof Error ? e.message : String(e)}`);
   }

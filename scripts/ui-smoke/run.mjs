@@ -112,7 +112,7 @@ function serve(webRoot, port) {
 async function launchAndConnect(chromeBin, pageUrl, profileArgs) {
   const cdpPort = await freePort();
   const proc = spawn(chromeBin, [
-    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--window-size=1280,800",
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--window-size=1280,920",
     ...profileArgs,
     `--remote-debugging-port=${cdpPort}`, pageUrl,
   ], { stdio: "ignore" });
@@ -253,13 +253,63 @@ const eqSet = (a, b) => a.length === b.length && [...a].sort().every((x, i) => x
 
 async function runScenarios(cdp) {
   const { evaluate, waitFor } = cdp;
+  // 可选:AXON_SHOTS=<dir> 时在关键状态截图(用于 README/文档),不影响断言
+  const SHOT_DIR = process.env.AXON_SHOTS;
+  const shot = async (name) => {
+    if (!SHOT_DIR) return;
+    await evaluate(`(() => {
+      document.getElementById('toast-container')?.replaceChildren();
+      const o = document.getElementById('output');
+      if (o) o.innerHTML = '<div class="log-block log-info">连接成功,拉取到 16 个模型(展示 15)</div>';
+      const v = document.getElementById('app-version');
+      if (v) v.textContent = 'v0.7.0';
+      return true;
+    })()`);
+    const s = await cdp.send("Page.captureScreenshot", { format: "png" });
+    await mkdir(SHOT_DIR, { recursive: true });
+    await writeFile(join(SHOT_DIR, name), Buffer.from(s.result.data, "base64"));
+  };
   await evaluate(`location.reload()`).catch(() => {});
   await sleep(1200);
 
   // 启动:自动拉取模型 + Doubao 过滤
   check("启动:自动拉取网关模型并过滤 doubao", await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型'`), await evaluate(`document.getElementById('model-count')?.textContent`));
 
-  // 布局(窗口 1280x800,同 tauri.conf.json):文字按钮不与工具名折行、不溢出卡片
+  // 左侧模型列表跟随右侧 Agent 选择;点空白/重新拉取还原全量
+  await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);
+  check(
+    "选中 Claude:左侧切换为该 Agent 已配置的模型",
+    await waitFor(`document.getElementById('model-count')?.textContent === '1 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表 · Claude Code'`),
+  );
+  check(
+    "Claude 模型带角色标注",
+    await evaluate(`[...document.querySelectorAll('#models-list .model-row-note')].some((n) => n.textContent.includes('主模型'))`),
+  );
+  await evaluate(`document.getElementById('output').click()`);
+  check(
+    "点空白处还原全量模型",
+    await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表'`),
+  );
+  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
+  check(
+    "选中 Codex:只列正在生效的模型(隐藏项不展示)",
+    await waitFor(`document.querySelectorAll('#models-list .model-row').length === 12 && ![...document.querySelectorAll('#models-list .model-row-note')].some((n) => n.textContent === '隐藏')`),
+  );
+  await shot("main.png");
+  await evaluate(`document.getElementById('btn-fetch').click()`);
+  check(
+    "重新拉取还原全量模型",
+    await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表'`),
+  );
+
+  await evaluate(`document.querySelector('#tool-pi .tool-name').click()`);
+  check(
+    "Pi:按 baseUrl 识别 pi-agent-dispenser 的 provider(名字不同也算已接入)",
+    await waitFor(`document.querySelector('#agent-panel .status-badge')?.textContent === '已接入当前网关'`),
+  );
+  await evaluate(`document.getElementById('output').click()`);
+
+  // 布局(窗口 1280x920,同 tauri.conf.json):文字按钮不与工具名折行、不溢出卡片
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
     const act = t.querySelector('.tool-actions').getBoundingClientRect();
     const left = t.querySelector('.tool-left').getBoundingClientRect();
@@ -273,6 +323,28 @@ async function runScenarios(cdp) {
     layout.length > 0 && layout.every((r) => r.sameLine && r.overflow <= 0),
     `${layout.length} 行: ` + layout.map((r) => `${r.name} actW=${r.actW} gap=${r.slack} vw=${r.vw}`).join(" | "),
   );
+
+  check("工具列表不再有状态列", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex')`));
+  await evaluate(`document.getElementById('btn-reasonix-more').click()`);
+  check(
+    "Reasonix「生成」收进更多菜单",
+    await evaluate(`(() => {
+      const m = document.getElementById('menu-reasonix');
+      return m.classList.contains('open') && [...m.querySelectorAll('button')].some((b) => b.textContent === '生成鉴权 Token');
+    })()`),
+  );
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  // 信息密度:Codex 账号模式并入行内操作区;模型归属方一致时不重复打标签
+  check("布局:Codex 账号模式在行内操作区", await evaluate(`!!document.querySelector('#codex-account-seg')?.closest('.tool-actions')`));
+  check(
+    "Codex 账号模式:radio 语义且选中项与配置一致",
+    await evaluate(`(() => {
+      const g = document.getElementById('codex-account-seg');
+      return g?.getAttribute('role') === 'radiogroup' && g.querySelector('input[type=radio]:checked')?.value === 'custom';
+    })()`),
+  );
+  check("模型列表:归属方一致时不显示 owner 标签", await evaluate(`document.querySelectorAll('#models-list .model-row-owner').length === 0`));
 
   // 「配置」超上限 → 自动弹选择框
   await evaluate(`document.getElementById('btn-codex-config').click()`);
@@ -305,6 +377,7 @@ async function runScenarios(cdp) {
   await evaluate(CLICK_MODAL_BTN("确认("));
   await waitFor(`!document.querySelector('.picker-row')`);
   check("选择框关闭后接原确认框", (await evaluate(PICKER_STATE))?.buttons.some((b) => b.text === "确认"));
+  await shot("confirm.png");
   await evaluate(CLICK_MODAL_BTN("确认"));
   await waitFor(`window.__MOCK__.writes.length > ${writesBefore}`);
   const written = await evaluate(MODELS_JSON);
@@ -332,7 +405,13 @@ async function runScenarios(cdp) {
   await sleep(300);
   check("ESC 关闭且不写盘", (await evaluate(`!document.querySelector('.picker-row')`)) && (await evaluate(`window.__MOCK__.writes.length`)) === writesBeforeEsc);
   await evaluate(`document.getElementById('btn-codex-status').click()`);
-  check("ESC 后流程正常结算", await waitFor(`[...document.querySelectorAll('#output .log-block div')].some(d => d.textContent.includes('models.json: 15 条'))`));
+  check(
+    "状态改为弹窗展示(字段化,不再刷底部终端)",
+    await waitFor(`[...document.querySelectorAll('.status-modal .status-row-val')].some(e => e.textContent.includes('15 条'))`),
+  );
+  check("状态弹窗带结论与原始输出", await evaluate(`!!document.querySelector('.status-modal .status-badge') && !!document.querySelector('.status-modal .status-raw pre')`));
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check("ESC 关闭状态弹窗", await waitFor(`!document.querySelector('.status-modal')`));
 
   // 不超上限:刷新不打扰
   const writesBeforeRefresh = await evaluate(`window.__MOCK__.writes.length`);
@@ -373,6 +452,7 @@ async function runScenarios(cdp) {
   const bakBefore = await bakDelta();
   await evaluate(`document.getElementById('btn-claude-config').click()`);
   check("Claude「配置」打开模型映射弹窗", await waitFor(`!!document.querySelector('.claude-role-row')`));
+  await shot("claude-mapping.png");
   await evaluate(CLICK_MODAL_BTN("生成配置"));
   await waitFor(`window.__MOCK__.writes.some(w => w.path.endsWith('/.claude/settings.json'))`);
   const bakAfter = await bakDelta();
@@ -383,20 +463,33 @@ async function runScenarios(cdp) {
   );
   const bakAfterApply = await evaluate(`window.__MOCK__.backupWrites()`);
 
-  // ---- 旧多 profile 配置自动收敛为单套(迁移) ----
+  // 截图:Claude 的还原弹窗(此时只有 1–2 条备份,比 Codex 的多条更像文档示例)
+  if (SHOT_DIR) {
+    await evaluate(`document.getElementById('btn-claude-restore').click()`);
+    await waitFor(`[...document.querySelectorAll('.modal-row .modal-name')].some((x) => x.textContent.includes('.bak-'))`);
+    await shot("restore.png");
+    await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); [...o.querySelectorAll('.modal-footer button')].find((b) => b.textContent === '关闭')?.click(); return true; })()`);
+    await waitFor(`!document.querySelector('.modal-overlay')`);
+  }
+
+  // ---- 多 profile 配置:逐条保留,顶层字段投影激活项 ----
   check(
-    "迁移:config.json 落盘为单套 schema(无 profiles/activeProfileId,provider 名进 knownProviders)",
+    "迁移:config.json 保留 profiles/activeProfileId,顶层字段投影激活项",
     await evaluate(`(() => {
       const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
-      return !('profiles' in c) && !('activeProfileId' in c)
+      return Array.isArray(c.profiles) && c.profiles.length === 2
+        && typeof c.activeProfileId === 'string'
         && c.provider === 'axon' && c.baseUrl === 'https://gw.example/v1' && c.apiKey === 'sk-test'
         && Array.isArray(c.knownProviders) && c.knownProviders.includes('axon')
         && c.codexAccount === 'custom';
     })()`),
   );
 
-  // ---- Codex 账号模式:官方账号 / 自建网关 ----
+  // ---- Codex 账号模式:官方账号 / 自建网关(切换需二次确认) ----
   await evaluate(`document.querySelector('#codex-account-seg .seg-item[data-mode="official"]').click()`);
+  check("切换官方账号需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('切换到「官方账号」'))`));
+  await evaluate(CLICK_MODAL_BTN("确认"));
+  check("官方账号:代理开关隐藏", await waitFor(`document.getElementById('codex-proxy-wrap')?.hidden === true`));
   check(
     "切到官方账号:撤掉指向自建网关的 model_provider / 顶层 model / 目录",
     await waitFor(`(() => { const t = ${F("/mock/home/.codex/config.toml")}; return t.includes('model_provider = "openai"') && !t.includes('model_catalog_json') && !/^model = /m.test(t); })()`),
@@ -407,6 +500,8 @@ async function runScenarios(cdp) {
     await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).codexAccount === 'official'`),
   );
   await evaluate(`document.querySelector('#codex-account-seg .seg-item[data-mode="custom"]').click()`);
+  check("切回自建网关需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('切换到「自建网关」'))`));
+  await evaluate(CLICK_MODAL_BTN("确认"));
   await sleep(700); // 切回要拉模型 + 可能弹可见集合选择
   if (await evaluate(`!!document.querySelector('.picker-row')`)) {
     await evaluate(CLICK_MODAL_BTN("确认("));
@@ -421,7 +516,42 @@ async function runScenarios(cdp) {
     (await evaluate(`window.__MOCK__.backupWrites()`)) === bakAfterApply,
     `backupWrites=${await evaluate(`window.__MOCK__.backupWrites()`)}`,
   );
-  check("配置一致性徽标回到已配置", await waitFor(`document.getElementById('agent-cfg-dot-codex').classList.contains('ok')`));
+  check("配置一致性:切回自建网关后「配置」不再高亮", await waitFor(`!document.getElementById('btn-codex-config').classList.contains('primary')`));
+  check("自建网关:代理开关显示", await evaluate(`document.getElementById('codex-proxy-wrap')?.hidden === false`));
+
+  // ---- 行内代理开关:Codex(开关即改写已写入的端点) ----
+  check(
+    "Codex 代理开着时端点指向本机",
+    await evaluate(`document.getElementById('chk-codex-proxy').checked && ${F("/mock/home/.codex/config.toml")}.includes('base_url = "http://localhost:17321/api/v1"')`),
+  );
+  await evaluate(`(() => { const c = document.getElementById('chk-codex-proxy'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check("关闭 Codex 代理需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('关闭 Codex 转换代理'))`));
+  await evaluate(CLICK_MODAL_BTN("确认"));
+  check(
+    "Codex 代理关闭:base_url 自动改回网关",
+    await waitFor(`(() => { const t = ${F("/mock/home/.codex/config.toml")}; return t.includes('base_url = "https://gw.example/v1"') && !t.includes('localhost:17321'); })()`),
+  );
+  check("Codex 代理关闭:开关落盘", await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).codexProxy.enabled === false`));
+  await evaluate(`(() => { const c = document.getElementById('chk-codex-proxy'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check(
+    "Codex 代理开启:base_url 自动改回本机",
+    await waitFor(`(() => { const t = ${F("/mock/home/.codex/config.toml")}; return t.includes('base_url = "http://localhost:17321/api/v1"') && !t.includes('https://gw.example/v1'); })()`),
+  );
+  check("Codex 端点同步后「配置」不再高亮", await waitFor(`!document.getElementById('btn-codex-config').classList.contains('primary')`));
+
+  // ---- 行内代理开关:Claude ----
+  check("Claude 行有代理开关", await evaluate(`!!document.querySelector('#claude-proxy-wrap #chk-claude-proxy')`));
+  await evaluate(`(() => { const c = document.getElementById('chk-claude-proxy'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check(
+    "Claude 代理开启:ANTHROPIC_BASE_URL 指向本机",
+    await waitFor(`JSON.parse(${F("/mock/home/.claude/settings.json")}).env.ANTHROPIC_BASE_URL === 'http://localhost:17322'`),
+  );
+  check("Claude 代理开启:开关落盘", await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).claudeProxy.enabled === true`));
+  await evaluate(`(() => { const c = document.getElementById('chk-claude-proxy'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check(
+    "Claude 代理关闭:ANTHROPIC_BASE_URL 回到网关",
+    await waitFor(`JSON.parse(${F("/mock/home/.claude/settings.json")}).env.ANTHROPIC_BASE_URL.startsWith('https://gw.example/api/anthropic')`),
+  );
 
   // ---- 备份清理:自动备份保留最近 10 个,手动重命名的保留 ----
   await evaluate(`(() => {
@@ -458,6 +588,126 @@ async function runScenarios(cdp) {
   );
   await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); [...o.querySelectorAll('.modal-footer button')].find(b => b.textContent === '关闭')?.click(); return true; })()`);
   check("接入详情关闭", await waitFor(`![...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('接入详情'))`));
+
+  // ---- Agent 详情:配置文件编辑器(行号 + 保存前格式校验) ----
+  await evaluate(`document.getElementById('btn-pi-edit').click()`);
+  check(
+    "详情:打开配置编辑器并显示行号",
+    await waitFor(`!!document.querySelector('.cfg-editor-modal') && document.querySelector('.cfg-editor-gutter')`),
+  );
+  const writesBeforeBad = await evaluate(`window.__MOCK__.writes.length`);
+  await evaluate(`(() => { const ta = document.querySelector('.cfg-editor-modal .cfg-code-editor'); ta.value = '{ broken: '; ta.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await evaluate(`[...document.querySelectorAll('.cfg-editor-modal .modal-footer .btn')].find((b) => b.textContent === '保存').click()`);
+  check(
+    "详情:非法 JSON 标红提示且不写盘",
+    (await waitFor(`document.querySelector('.cfg-editor-modal .cfg-code-editor')?.classList.contains('invalid') && !document.querySelector('.cfg-editor-modal .cfg-editor-error')?.hidden`)) &&
+      (await evaluate(`window.__MOCK__.writes.length`)) === writesBeforeBad,
+  );
+  await evaluate(`(() => { const ta = document.querySelector('.cfg-editor-modal .cfg-code-editor'); ta.value = '{"providers":{},"smoke":"ok"}'; ta.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await evaluate(`[...document.querySelectorAll('.cfg-editor-modal .modal-footer .btn')].find((b) => b.textContent === '保存').click()`);
+  check("详情:合法内容保存成功", await waitFor(`${F("/mock/home/.pi/agent/models.json")}.includes('smoke')`));
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  // 截图:Codex 的 config.toml 编辑器(有真实内容与行号;Pi 的空文件不适合做文档示例)
+  if (SHOT_DIR) {
+    await evaluate(`document.getElementById('btn-codex-edit').click()`);
+    await waitFor(`!!document.querySelector('.cfg-editor-modal') && document.querySelector('.cfg-editor-gutter')`);
+    await shot("cfg-editor.png");
+    await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await waitFor(`!document.querySelector('.cfg-editor-modal')`);
+  }
+
+  // ---- 调试模式:开关落盘 ----
+  await evaluate(`(() => { const c = document.getElementById('chk-debug'); c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check("调试模式:开启并落盘", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).debug.enabled === true`));
+  await evaluate(`(() => { const c = document.getElementById('chk-debug'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  check("调试模式:关闭并落盘", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).debug.enabled === false`));
+
+  // ---- 连接管理:多 profile 列表 + 切换 ----
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  check("连接管理列出全部 profile", await waitFor(`document.querySelectorAll('.profile-row').length === 2`));
+  await evaluate(`document.querySelectorAll('.profile-row')[1].click()`);
+  await sleep(250);
+  check("选中 profile 后详情表单切换", await evaluate(`document.getElementById('input-base').value === 'https://gw2.example/v1'`));
+  await evaluate(`document.getElementById('btn-test').click()`);
+  check("连接并保存切换当前连接", await waitFor(`document.getElementById('gw-name').textContent === '测试网关 B'`));
+  const cfgProfiles = await evaluate(`(() => { const c = JSON.parse(${F("/mock/home/.config/axon/config.json")}); return { active: c.activeProfileId, n: c.profiles.length }; })()`);
+  check("activeProfileId 落盘且 profile 全保留", cfgProfiles.active === "p2" && cfgProfiles.n === 2, JSON.stringify(cfgProfiles));
+  await evaluate(`document.getElementById('btn-profile-close').click()`);
+  check("关闭后表单回到 hidden host", await waitFor(`document.getElementById('conn-panel').hidden && document.getElementById('conn-panel').parentElement.id === 'conn-host'`));
+
+  // ---- 选中 Agent:左侧顶部配置状态 + 已配置模型增删改(删除/保存二次确认) ----
+  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
+  check(
+    "选中 Agent:左侧顶部显示配置状态(结论 + 端点,详细字段折叠)",
+    await waitFor(`(() => {
+      const p = document.getElementById('agent-panel');
+      if (!p || p.hidden) return false;
+      const t = p.textContent;
+      const detail = p.querySelector('details.agent-status-detail');
+      return !!p.querySelector('.status-badge') && !!detail && !!detail.querySelector('.status-rows') && !detail.open && t.includes('配置状态') && t.includes('接口');
+    })()`),
+  );
+  check("状态区有分割线与固定的模型工具条", await evaluate(`!!document.querySelector('#agent-panel .agent-divider') && !!document.querySelector('#agent-panel .agent-models-head')`));
+  await evaluate(`document.querySelector('#agent-panel details.agent-status-detail > summary').click()`);
+  check("详细状态可展开", await evaluate(`document.querySelector('#agent-panel details.agent-status-detail')?.open === true`));
+  await evaluate(`document.querySelector('#agent-panel details.agent-status-detail > summary').click()`);
+  check(
+    "模型工具条固定在列表上方(不在滚动容器内)",
+    await evaluate(`(() => {
+      const h = document.querySelector('.agent-models-head');
+      const l = document.getElementById('models-list');
+      return !!h && !!l && !l.contains(h) && (h.compareDocumentPosition(l) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    })()`),
+  );
+  const focusedRowsBefore = await evaluate(`document.querySelectorAll('#models-list .model-row').length`);
+  await evaluate(`(() => {
+    const i = document.querySelector('.model-add-input'); i.value = 'smoke-added-model';
+    [...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '添加').click();
+    return true;
+  })()`);
+  const addState = await evaluate(`(() => ({
+    rows: document.querySelectorAll('#models-list .model-row').length,
+    tools: !!document.querySelector('.agent-models-tools'),
+    panel: document.getElementById('agent-panel')?.textContent.slice(0, 160),
+    fsHas: ${F("/mock/home/.codex/models.json")}.includes('smoke-added-model'),
+  }))()`);
+  check(
+    "模型:添加进入草稿(未写盘)",
+    addState.rows === focusedRowsBefore + 1 && !addState.fsHas,
+    JSON.stringify({ focusedRowsBefore, ...addState }),
+  );
+  await evaluate(`[...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '保存').click()`);
+  check(
+    "模型:保存前二次确认",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('保存 Codex 的模型列表'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '保存') b.click(); })`);
+  check("模型:确认后写入配置", await waitFor(`${F("/mock/home/.codex/models.json")}.includes('smoke-added-model')`));
+  // Codex 有可见上限:新条目可能以 visibility=hide 写入(不在左侧列表),删一条可见模型来验证删除/保存
+  const delId = await evaluate(`document.querySelector('#models-list .model-row-id')?.textContent`);
+  await evaluate(`(() => {
+    const r = [...document.querySelectorAll('#models-list .model-row')].find((x) => x.querySelector('.model-row-id')?.textContent === ${JSON.stringify(delId)});
+    r.querySelector('.model-row-del').click();
+    return true;
+  })()`);
+  check(
+    "模型:删除前二次确认",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('移除「${delId}」'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '移除') b.click(); })`);
+  check(
+    "模型:删除只改草稿",
+    (await evaluate(`![...document.querySelectorAll('#models-list .model-row-id')].some((x) => x.textContent === ${JSON.stringify(delId)})`)) &&
+      (await evaluate(`${F("/mock/home/.codex/models.json")}.includes(${JSON.stringify(delId)})`)),
+  );
+  await evaluate(`[...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '保存').click()`);
+  await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('保存 Codex 的模型列表'); })()`);
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '保存') b.click(); })`);
+  check(
+    "模型:再次保存后从配置移除",
+    await waitFor(`(() => { const c = JSON.parse(${F("/mock/home/.codex/models.json")}); return !c.models.some((m) => m.slug === ${JSON.stringify(delId)}); })()`),
+  );
 }
 
 // ---------------------------------------------------------------------------

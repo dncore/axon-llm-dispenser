@@ -172,6 +172,81 @@ export function proxyStop(): Promise<void> {
   return invoke("proxy_stop");
 }
 
+// ---------------------------------------------------------------------------
+// Claude Anthropic Messages → OpenAI Chat 转换代理
+// ---------------------------------------------------------------------------
+
+export type ClaudeProxyInfo = {
+  running: boolean;
+  port?: number;
+  pid?: number;
+  upstream?: string;
+  /** 写入 ANTHROPIC_BASE_URL 的主机名:localhost(默认)或 LAN IP(劫持兜底)。 */
+  host?: string;
+  settingsPath?: string;
+  hijackWarning?: string;
+};
+
+export type ClaudeProxyStartResult = {
+  port: number;
+  pid: number;
+  upstream: string;
+  host: string;
+  bindIps?: string[];
+  settingsPath?: string;
+  hijackWarning?: string;
+};
+
+export function claudeProxyStart(port: number, upstreamBaseUrl: string, settingsPath: string): Promise<ClaudeProxyStartResult> {
+  return invoke<ClaudeProxyStartResult>("claude_proxy_start", { port, upstreamBaseUrl, settingsPath });
+}
+
+export function claudeProxyStatus(): Promise<ClaudeProxyInfo> {
+  return invoke<ClaudeProxyInfo>("claude_proxy_status");
+}
+
+export function claudeProxyStop(): Promise<void> {
+  return invoke("claude_proxy_stop");
+}
+
+// ---------------------------------------------------------------------------
+// 调试模式(MCP 用的本地 HTTP 接口;仅 127.0.0.1)
+// ---------------------------------------------------------------------------
+
+export type DebugStatusInfo = { running: boolean; port?: number; url?: string };
+export type DebugCommand = { id: string; action: string; args?: Record<string, unknown> };
+
+export function debugStart(port?: number): Promise<DebugStatusInfo> {
+  return invoke<DebugStatusInfo>("debug_start", { port });
+}
+
+export function debugStop(): Promise<DebugStatusInfo> {
+  return invoke<DebugStatusInfo>("debug_stop");
+}
+
+export function debugStatus(): Promise<DebugStatusInfo> {
+  return invoke<DebugStatusInfo>("debug_status");
+}
+
+/** 前端日志推给后端环形缓冲(MCP 通过 /logs 读取)。 */
+export function debugPushLog(lines: string[]): Promise<void> {
+  return invoke("debug_push_log", { lines });
+}
+
+/** Agent 配置检测快照推给后端(MCP 通过 /agents 读取)。 */
+export function debugPushAgents(agents: unknown): Promise<void> {
+  return invoke("debug_push_agents", { agents });
+}
+
+/** 前端轮询 MCP 排入的白名单动作。 */
+export function debugPollCommands(): Promise<DebugCommand[]> {
+  return invoke<DebugCommand[]>("debug_poll_commands");
+}
+
+export function debugPostResult(id: string, ok: boolean, result: unknown): Promise<void> {
+  return invoke("debug_post_result", { id, ok, result });
+}
+
 export function openUrl(url: string): Promise<void> {
   return invoke("open_url", { url });
 }

@@ -47,7 +47,7 @@
       ...ORPHAN_LIVE.map((s) => entry(s, "list", "gw-b proxy")),
     ],
   }, null, 2) + "\n";
-  // 两套网关配置:公司网关(当前激活,已写入 codex/claude)+ 自建网关(带自己的 Codex 可见模型记忆)
+  // 两套网关配置:测试网关 A(当前激活,已写入 codex/claude)+ 测试网关 B(带自己的 Codex 可见模型记忆)
   const P2_LISTED = ["deepseek-v4-flash", "deepseek-v4-pro", "glm-5.3", "kimi-k3", "qwen3.8-max", "gemini-3.7-flash", "claude-sonnet-5", "grok-4.6"];
   const P2_KNOWN = GATEWAY_MODELS.filter((id) => id !== "doubao-pro").concat(["grok-5"]); // 含脚本后加的 grok-5:切换时不触发「超上限挑选」
   const CONFIG = JSON.stringify({
@@ -56,11 +56,11 @@
     codexProxy: { enabled: true, port: 17321 },
     profiles: [
       {
-        id: "p1", provider: "axon", displayName: "公司网关", baseUrl: "https://gw.example/v1", apiKey: "sk-test",
+        id: "p1", provider: "axon", displayName: "测试网关 A", baseUrl: "https://gw.example/v1", apiKey: "sk-test",
         anthropicBaseUrl: "", defaultModel: "", models: GATEWAY_MODELS.map((id) => ({ id })),
       },
       {
-        id: "p2", provider: "axon", displayName: "自建网关", baseUrl: "https://gw2.example/v1", apiKey: "sk-backup",
+        id: "p2", provider: "axon", displayName: "测试网关 B", baseUrl: "https://gw2.example/v1", apiKey: "sk-backup",
         anthropicBaseUrl: "", defaultModel: "", codexListed: P2_LISTED, codexKnown: P2_KNOWN,
       },
     ],
@@ -75,6 +75,19 @@
   const initialFs = () => ({
     "/mock/home/.config/axon/config.json": CONFIG,
     "/mock/home/.codex/config.toml": CODEX_TOML,
+    // pi-agent-dispenser 的自定义网关:provider 名与 app 不同,但 baseUrl/apiKey 与当前连接一致
+    "/mock/home/.pi/agent/custom-providers.json": JSON.stringify({
+      version: 1,
+      provider: {
+        name: "gw-b",
+        displayName: "gw-b",
+        baseUrl: "https://gw.example/v1",
+        apiKey: "sk-test",
+        anthropicBaseUrl: "",
+        defaultModel: "deepseek-v4-flash",
+        codexModels: [],
+      },
+    }, null, 2) + "\n",
     "/mock/home/.codex/models.json": CATALOG,
     "/mock/home/.claude/settings.json": CLAUDE_SETTINGS,
   });
@@ -128,6 +141,16 @@
     proxy_start: (a) => ({ port: a.port, pid: 4242, upstream: a.upstreamBaseUrl, pattern: a.convertPattern, codexHost: "localhost", modelsJsonPath: a.modelsJsonPath }),
     proxy_status: () => ({ running: false }),
     proxy_stop: () => null,
+    claude_proxy_start: (a) => ({ port: a.port, pid: 4343, upstream: a.upstreamBaseUrl, host: "localhost", settingsPath: a.settingsPath }),
+    claude_proxy_status: () => ({ running: false }),
+    claude_proxy_stop: () => null,
+    debug_start: (a) => ({ running: true, port: a.port ?? 17324, url: `http://127.0.0.1:${a.port ?? 17324}` }),
+    debug_stop: () => ({ running: false }),
+    debug_status: () => ({ running: false }),
+    debug_push_log: () => null,
+    debug_push_agents: () => null,
+    debug_poll_commands: () => [],
+    debug_post_result: () => null,
     open_url: () => null,
     app_version: () => "0.0.0-smoke",
     check_update: () => ({ current: "0.0.0-smoke", latest: "0.0.0-smoke", url: "", updateAvailable: false }),

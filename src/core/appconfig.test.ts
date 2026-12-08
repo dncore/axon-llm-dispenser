@@ -26,7 +26,7 @@ describe("migrateAppConfig", () => {
     expect(cfg.knownProviders).toContain(DEFAULT_PROVIDER_NAME);
   });
 
-  it("多 Provider 配置:收敛到激活那套,其余名字进 knownProviders(供残留清理)", () => {
+  it("多 profile 配置:逐条保留,顶层字段投影激活项,所有名字进 knownProviders", () => {
     const cfg = migrateAppConfig({
       profiles: [
         { id: "p1", provider: "axon", displayName: "Axon", baseUrl: "https://a.example/v1", apiKey: "k1", anthropicBaseUrl: "", defaultModel: "" },
@@ -37,15 +37,18 @@ describe("migrateAppConfig", () => {
       excludeDoubao: true,
       codexProxy: { enabled: true, port: 17321 },
     });
-    // 收敛到 p2
+    // 三条 profile 全部保留,激活项字段投影到顶层
+    expect(cfg.profiles).toHaveLength(3);
+    expect(cfg.activeProfileId).toBe("p2");
     expect(cfg.provider).toBe("gw-a");
     expect(cfg.baseUrl).toBe("https://b.example/v1");
     expect(cfg.apiKey).toBe("k2");
     expect(cfg.defaultModel).toBe("gpt-6-luna");
     expect(cfg.models).toEqual([{ id: "gpt-6-luna" }]);
-    // 可见集合记忆从激活项带过来(原按 profile 存)
     expect(cfg.codexListed).toEqual(["gpt-6-luna"]);
     expect(cfg.codexKnown).toEqual(["gpt-6-luna", "qwen3.8-flash"]);
+    // 非激活项原样保留
+    expect(cfg.profiles.find((p) => p.id === "p1")?.baseUrl).toBe("https://a.example/v1");
     // 所有旧名字都记下:改名/删配置后仍能认出并清理自家产物
     expect(cfg.knownProviders).toEqual(expect.arrayContaining(["axon", "gw-a", "gw-b"]));
     expect(cfg.knownProviders).toContain(DEFAULT_PROVIDER_NAME);
@@ -80,19 +83,21 @@ describe("migrateAppConfig", () => {
 });
 
 describe("serializeAppConfig", () => {
-  it("落盘只含单套字段,且 provider 名自动进 knownProviders", () => {
+  it("落盘含 profiles 与顶层激活视图,且 provider 名自动进 knownProviders", () => {
     const cfg = migrateAppConfig({ provider: "新网关", baseUrl: "https://gw/v1", apiKey: "k", knownProviders: ["axon"] });
     const out = serializeAppConfig(cfg);
     expect(out.provider).toBe("新网关");
     expect(out.knownProviders).toEqual(["axon", "新网关"]);
     expect(out.codexAccount).toBe("custom");
-    expect(out).not.toHaveProperty("profiles");
-    expect(out).not.toHaveProperty("activeProfileId");
+    expect(Array.isArray(out.profiles)).toBe(true);
+    expect((out.profiles as unknown[]).length).toBe(1);
+    expect(typeof out.activeProfileId).toBe("string");
     expect(out).not.toHaveProperty("codexListed"); // 空记忆不落盘
     // 落盘 → 再读回:等价(除 provider 名已记入 known)
     const round = migrateAppConfig(out);
     expect(round.baseUrl).toBe("https://gw/v1");
     expect(round.knownProviders).toEqual(["axon", "新网关"]);
+    expect(round.activeProfileId).toBe(cfg.activeProfileId);
   });
 
   it("空字符串 provider 名不写进 knownProviders", () => {

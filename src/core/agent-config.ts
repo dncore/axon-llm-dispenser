@@ -1,7 +1,7 @@
 // 配置一致性检测:从各 agent 官方配置文件里提取本 app 写入的 provider 的
 // baseUrl / apiKey,与当前网关配置比对。纯函数,不做文件 I/O。
 
-import { escapeRegExp, findKeyInRegion, lineAfter, blockBodyEnd, unquoteYaml } from "./util";
+import { escapeRegExp, findKeyInRegion, lineAfter, blockBodyEnd, parseJsonc, unquoteYaml } from "./util";
 import { locateProviderBlock } from "./dsh";
 
 export type FoundProvider = { baseUrl: string | null; apiKey: string | null };
@@ -17,7 +17,7 @@ export type AgentConfigCheck = {
 };
 
 /** 归一化 URL(忽略末尾斜杠)。 */
-function normUrl(u: string): string {
+export function normUrl(u: string): string {
   return u.trim().replace(/\/+$/, "");
 }
 
@@ -50,7 +50,7 @@ function grabToml(body: string, key: string): string | null {
 /** Claude:~/.claude/settings.json 的 env 端点/Token。 */
 export function extractClaudeProvider(settingsText: string): FoundProvider {
   try {
-    const env = (JSON.parse(settingsText) as { env?: Record<string, unknown> }).env ?? {};
+    const env = parseJsonc<{ env?: Record<string, unknown> }>(settingsText).env ?? {};
     return {
       baseUrl: typeof env.ANTHROPIC_BASE_URL === "string" && env.ANTHROPIC_BASE_URL ? env.ANTHROPIC_BASE_URL : null,
       apiKey: typeof env.ANTHROPIC_AUTH_TOKEN === "string" && env.ANTHROPIC_AUTH_TOKEN ? env.ANTHROPIC_AUTH_TOKEN : null,
@@ -123,7 +123,7 @@ export function extractDshProvider(settingsText: string, credText: string, provi
 /** Pi:~/.pi/agent/models.json 的 providers.<name>。 */
 export function extractPiProvider(modelsText: string, providerName: string): FoundProvider {
   try {
-    const doc = JSON.parse(modelsText) as { providers?: Record<string, { baseUrl?: string; apiKey?: string }> };
+    const doc = parseJsonc<{ providers?: Record<string, { baseUrl?: string; apiKey?: string }> }>(modelsText);
     const p = doc.providers?.[providerName];
     return {
       baseUrl: typeof p?.baseUrl === "string" && p.baseUrl ? p.baseUrl : null,
@@ -152,7 +152,7 @@ export function extractOmpProvider(modelsText: string, providerName: string): Fo
 export function extractOpenCodeProvider(configText: string, authText: string, providerName: string): FoundProvider {
   let baseUrl: string | null = null;
   try {
-    const doc = JSON.parse(configText) as { provider?: Record<string, { options?: { baseURL?: unknown } }> };
+    const doc = parseJsonc<{ provider?: Record<string, { options?: { baseURL?: unknown } }> }>(configText);
     const b = doc.provider?.[providerName]?.options?.baseURL;
     baseUrl = typeof b === "string" && b ? b : null;
   } catch {
@@ -160,7 +160,7 @@ export function extractOpenCodeProvider(configText: string, authText: string, pr
   }
   let apiKey: string | null = null;
   try {
-    const auth = JSON.parse(authText) as Record<string, { key?: unknown }>;
+    const auth = parseJsonc<Record<string, { key?: unknown }>>(authText);
     const k = auth[providerName]?.key;
     apiKey = typeof k === "string" && k ? k : null;
   } catch {

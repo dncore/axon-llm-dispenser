@@ -134,6 +134,19 @@ function upsertProviderSection(
   return { text: next, changed: next !== text };
 }
 
+/** 只改本 app provider 段的 base_url(代理开关切换时用;其余键、用户注释与模型配置原样保留)。
+ *  段不存在时 found=false,由调用方提示用户点「配置」写入。 */
+export function patchCodexProviderBaseUrl(
+  text: string,
+  providerName: string,
+  baseUrl: string,
+): { text: string; changed: boolean; found: boolean } {
+  const headerRe = new RegExp(`^\\[model_providers\\.${escapeRegExp(providerName)}\\]\\s*$`, "m");
+  if (!headerRe.test(text)) return { text, changed: false, found: false };
+  const r = upsertProviderSection(text, providerName, { base_url: baseUrl });
+  return { text: r.text, changed: r.changed, found: true };
+}
+
 /** 生成/更新 codex config.toml 的 provider 配置(文本级修改,幂等)。
  *  account="official" 时切到官方账号形态(见下方 applyOfficialAccount);默认 "custom" = 自建网关。 */
 export function patchCodexConfigToml(text: string, input: CodexConfigInput): { text: string; changes: string[] } {

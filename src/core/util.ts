@@ -4,6 +4,63 @@ export function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * 容忍注释与尾逗号的 JSON 解析(JSONC)。Claude Code / OpenCode 等会在 settings.json、
+ * opencode.json 里写注释或尾逗号,严格 JSON.parse 会直接失败。
+ */
+export function parseJsonc<T = unknown>(text: string): T {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"') {
+      // 字符串原样复制(处理转义,避免把字符串里的 // 当注释)
+      out += c;
+      i++;
+      while (i < n) {
+        const d = text[i];
+        out += d;
+        i++;
+        if (d === "\\") {
+          if (i < n) {
+            out += text[i];
+            i++;
+          }
+          continue;
+        }
+        if (d === '"') break;
+      }
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    if (c === ",") {
+      // 尾逗号:逗号后只有空白就是 } / ],且前面确实是值(不是 { [ ,)→ 丢掉逗号
+      let j = i + 1;
+      while (j < n && /\s/.test(text[j])) j++;
+      let k = out.length - 1;
+      while (k >= 0 && /\s/.test(out[k])) k--;
+      const prev = k >= 0 ? out[k] : "";
+      if ((text[j] === "}" || text[j] === "]") && prev !== "{" && prev !== "[" && prev !== ",") {
+        i++;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return JSON.parse(out) as T;
+}
+
 /** 时间戳(用于备份文件名)。 */
 export function timestamp(): string {
   return new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);

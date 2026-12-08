@@ -448,8 +448,15 @@ function upsertDshCredentialInRefs(
 // 状态诊断
 // ---------------------------------------------------------------------------
 
-/** 定位 settings.yaml 中 llm-pi-ai.providers.<name> 块体范围(供补丁与配置检测共用)。 */
+/** 定位 settings.yaml 中 llm-pi-ai.providers.<name> 块体范围(供补丁与配置检测共用)。
+ *  兼容 cordis 形态(`- id: llm-pi-ai` → `config.providers.<name>`,dsh 新版使用)。 */
 export function locateProviderBlock(text: string, providerName: string): { bodyStart: number; bodyEnd: number } | null {
+  const legacy = locateLegacyProviderBlock(text, providerName);
+  if (legacy) return legacy;
+  return locateCordisProviderBlock(text, providerName);
+}
+
+function locateLegacyProviderBlock(text: string, providerName: string): { bodyStart: number; bodyEnd: number } | null {
   const llm = findKeyInRegion(text, 0, text.length, "llm-pi-ai", 0);
   if (!llm) return null;
   const llmBodyStart = lineAfter(text, llm.end);
@@ -458,6 +465,27 @@ export function locateProviderBlock(text: string, providerName: string): { bodyS
   if (!prov) return null;
   const provBodyStart = lineAfter(text, prov.end);
   const provBodyEnd = blockBodyEnd(text, provBodyStart, prov.indent, llmBodyEnd);
+  return providerBody(text, provBodyStart, provBodyEnd, providerName);
+}
+
+function locateCordisProviderBlock(text: string, providerName: string): { bodyStart: number; bodyEnd: number } | null {
+  const item = /^([ \t]*)-[ \t]*id:[ \t]*["']?llm-pi-ai["']?[ \t]*$/m.exec(text);
+  if (!item || item.index === undefined) return null;
+  const itemIndent = item[1].length;
+  const itemBodyStart = lineAfter(text, item.index + item[0].length);
+  const itemBodyEnd = blockBodyEnd(text, itemBodyStart, itemIndent, text.length);
+  const config = findKeyInRegion(text, itemBodyStart, itemBodyEnd, "config");
+  if (!config) return null;
+  const cfgBodyStart = lineAfter(text, config.end);
+  const cfgBodyEnd = blockBodyEnd(text, cfgBodyStart, config.indent, itemBodyEnd);
+  const prov = findKeyInRegion(text, cfgBodyStart, cfgBodyEnd, "providers");
+  if (!prov) return null;
+  const provBodyStart = lineAfter(text, prov.end);
+  const provBodyEnd = blockBodyEnd(text, provBodyStart, prov.indent, cfgBodyEnd);
+  return providerBody(text, provBodyStart, provBodyEnd, providerName);
+}
+
+function providerBody(text: string, provBodyStart: number, provBodyEnd: number, providerName: string): { bodyStart: number; bodyEnd: number } | null {
   const p = findKeyInRegion(text, provBodyStart, provBodyEnd, providerName);
   if (!p) return null;
   const bodyStart = lineAfter(text, p.end);

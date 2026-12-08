@@ -6,6 +6,7 @@
 //   { "<id>": { "type": "api", "key": "..." } }(opencode 源码 auth/index.ts 的 Api schema)。
 
 import type { ResolvedModel } from "./models";
+import { parseJsonc } from "./util";
 
 /** opencode 对 OpenAI 兼容网关的内建 adapter。 */
 const PROVIDER_NPM = "@ai-sdk/openai-compatible";
@@ -22,7 +23,7 @@ export type OpenCodeProviderInput = {
 function parseDoc(text: string, path: string): Record<string, unknown> {
   if (!text.trim()) return {};
   try {
-    const doc = JSON.parse(text);
+    const doc = parseJsonc<Record<string, unknown>>(text);
     if (typeof doc !== "object" || doc === null || Array.isArray(doc)) throw new Error("不是对象");
     return doc;
   } catch (e) {

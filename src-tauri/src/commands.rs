@@ -174,6 +174,60 @@ pub async fn proxy_stop(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| format!("代理任务失败: {e}"))?
 }
 
+// ---------------------------------------------------------------------------
+// Claude Anthropic↔Chat 转换代理(与 Codex 代理并列,独立进程/独立端口)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn claude_proxy_start(
+    app: tauri::AppHandle,
+    port: u16,
+    upstream_base_url: String,
+    settings_path: String,
+) -> Result<serde_json::Value, String> {
+    let cfg_dir = app.path().app_config_dir().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (st, note) = crate::claude_proxy::start_auto(&cfg_dir, port, &upstream_base_url, &settings_path)?;
+        Ok(serde_json::json!({
+            "port": st.port, "pid": st.pid,
+            "upstream": st.upstream, "host": st.host,
+            "bindIps": st.bind_ips,
+            "settingsPath": st.settings_path,
+            "hijackWarning": note,
+        }))
+    })
+    .await
+    .map_err(|e| format!("Claude 代理任务失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn claude_proxy_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let cfg_dir = app.path().app_config_dir().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::claude_proxy::status(&cfg_dir) {
+            Some((st, running)) => Ok(serde_json::json!({
+                "running": running,
+                "port": st.port,
+                "pid": st.pid,
+                "upstream": st.upstream,
+                "host": st.host,
+                "settingsPath": st.settings_path,
+            })),
+            None => Ok(serde_json::json!({ "running": false })),
+        }
+    })
+    .await
+    .map_err(|e| format!("Claude 代理任务失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn claude_proxy_stop(app: tauri::AppHandle) -> Result<(), String> {
+    let cfg_dir = app.path().app_config_dir().map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || crate::claude_proxy::stop(&cfg_dir))
+        .await
+        .map_err(|e| format!("Claude 代理任务失败: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{expand_home, has_glob, validate_config};

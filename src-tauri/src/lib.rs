@@ -1,5 +1,7 @@
 mod agent_update;
 mod app_update;
+pub mod claude_proxy;
+pub mod debug_server;
 mod commands;
 pub mod proxy;
 
@@ -28,6 +30,7 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 fn quit_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Ok(dir) = app.path().app_config_dir() {
         let _ = crate::proxy::stop(&dir.to_string_lossy());
+        let _ = crate::claude_proxy::stop(&dir.to_string_lossy());
     }
     app.exit(0);
 }
@@ -111,8 +114,41 @@ fn is_background_launch<I: IntoIterator<Item = String>>(args: I) -> bool {
     args.into_iter().any(|a| a == "--background")
 }
 
+/// 启动诊断:追加一行到 `C:\Users\Public\axon-startup.log`(所有用户可写,
+/// 避免不同启动方式下 TEMP 不一致导致日志丢失;非 Windows 用系统临时目录)。
+pub fn log_startup(msg: &str) {
+    use std::io::Write;
+    eprintln!("[axon-startup] {msg}");
+    // 依序尝试多个位置:用户配置目录 → exe 同目录 → 公共目录 → 系统临时目录。
+    // 某些启动方式(受限令牌/沙箱)下前几项可能被拒绝,全部失败也不会影响主流程。
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(dir).join("axon-startup.log"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("axon-startup.log"));
+        }
+    }
+    if cfg!(windows) {
+        candidates.push(std::path::PathBuf::from(r"C:\Users\Public\axon-startup.log"));
+    }
+    candidates.push(std::env::temp_dir().join("axon-startup.log"));
+    for path in candidates {
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(mut f) => {
+                let _ = writeln!(f, "{msg}");
+                return;
+            }
+            Err(e) => eprintln!("[axon-startup] open {} failed: {e}", path.display()),
+        }
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    log_startup("run(): entering builder");
+    let app = tauri::Builder::default()
+        .manage(debug_server::DebugState::default())
         .on_window_event(|window, event| {
             // 关闭按钮仅隐藏到托盘;真正退出走托盘「退出并停止代理」。
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -134,6 +170,7 @@ pub fn run() {
             Some(vec!["--background"]),
         ))
         .setup(|app| {
+            log_startup(&format!("setup args={:?}", std::env::args().collect::<Vec<_>>()));
             setup_tray(app.handle())?;
             // 低频检查 App 新版并同步托盘提示(后台常驻场景下用户也能看到新版信号)
             app_update::spawn_update_watcher(app.handle().clone());
@@ -144,7 +181,21 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 app.set_dock_visibility(false);
             } else if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
+                log_startup(&format!("show() -> {:?}", w.show()));
+                // Windows 上偶发:窗口在 setup 里 show 之后仍不出现(启动信息/桌面切换竞争)。
+                // 事件循环跑起来后再兜底显示一次,并聚焦到前台。
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    if let Some(w) = handle.get_webview_window("main") {
+                        log_startup(&format!(
+                            "deferred show() -> {:?} visible={:?}",
+                            w.show(),
+                            w.is_visible()
+                        ));
+                        let _ = w.set_focus();
+                    }
+                });
             }
             Ok(())
         })
@@ -169,16 +220,27 @@ pub fn run() {
             commands::proxy_start,
             commands::proxy_status,
             commands::proxy_stop,
+            commands::claude_proxy_start,
+            commands::claude_proxy_status,
+            commands::claude_proxy_stop,
             agent_update::agent_check,
             agent_update::agent_update,
             agent_update::agent_install,
             agent_update::pi_extensions_update,
             app_update::check_update,
             app_update::update_macos,
+            debug_server::debug_start,
+            debug_server::debug_stop,
+            debug_server::debug_status,
+            debug_server::debug_push_log,
+            debug_server::debug_push_agents,
+            debug_server::debug_poll_commands,
+            debug_server::debug_post_result,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building axon-llm-dispenser")
-        .run(|_app_handle, event| match event {
+        .expect("error while building axon-llm-dispenser");
+    log_startup("run(): build ok, entering event loop");
+    app.run(|_app_handle, event| match event {
             // macOS:点击 Dock 图标 / Finder 重新打开应用时恢复主窗口。
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main_window(_app_handle),

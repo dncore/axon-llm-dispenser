@@ -6,11 +6,14 @@ import * as appcfg from "./core/appconfig";
 import * as flows from "./flows";
 import { AGENT_CLIS } from "./core/agents";
 import { BACKUP_KEEP_AUTO } from "./core/backup";
-import { claudeModelSuffix } from "./core/claude";
+import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
-import { maskToken } from "./core/util";
+import { maskToken, parseJsonc } from "./core/util";
+import { parse as parseToml } from "smol-toml";
+import { parseDocument as parseYamlDocument } from "yaml";
 import type { AgentInventory, ProviderEntry } from "./core/provider-inventory";
+import type { AgentModel } from "./core/agent-models";
 import { fallbackAutostartChecked } from "./core/autostart";
 // 开机自启(macOS LaunchAgent / Windows 注册表),状态由系统侧查询,不入 AppConfig。
 import { enable as autostartEnable, disable as autostartDisable, isEnabled as autostartIsEnabled } from "@tauri-apps/plugin-autostart";
@@ -37,6 +40,24 @@ const $ = (id: string): El => document.getElementById(id)!;
 type ModelRow = { id: string; ownedBy?: string };
 let modelRows: ModelRow[] = [];
 
+// 左侧模型列表的「按 Agent 聚焦」状态(点击右侧 Agent 行进入,点空白或重新拉取还原)
+type FocusedAgent = { tool: string; name: string };
+type AgentConfigCheck = Awaited<ReturnType<typeof flows.detectAgentConfig>>;
+let focusedAgent: FocusedAgent | null = null;
+let focusedModels: AgentModel[] = []; // 从配置读到的原始条目(取 note、判断是否改动)
+let focusedDraft: string[] = []; // 编辑草稿:增删改后点「保存」才写盘
+let focusedSource = "";
+let focusedEditable = false;
+let focusedReason = "";
+let focusedLoading = false;
+let focusedSaving = false;
+let focusedStatusLines: string[] | null = null;
+let focusedStatusCheck: AgentConfigCheck | null = null;
+let focusedStatusLoading = false;
+let focusedStatusError = "";
+let focusedEditing: { index: number; value: string } | null = null;
+let focusToken = 0;
+
 // 多 Provider:顶层字段始终是「当前激活 profile」的视图(见 core/appconfig.ts)
 let config: bridge.AppConfig = appcfg.cloneConfig(bridge.DEFAULT_CONFIG);
 
@@ -51,6 +72,7 @@ function log(lines: string[], kind: "info" | "error" = "info"): void {
   for (const line of lines) block.append(h("div", {}, [line]));
   out.prepend(block);
   out.scrollTop = 0;
+  if (debugOn) void bridge.debugPushLog(lines).catch(() => {});
 }
 
 function notify(msg: string, kind: "info" | "error" = "info"): void {
@@ -78,56 +100,73 @@ function showToast(msg: string, kind: "info" | "error"): void {
 function build(): void {
   const root = $("app");
 
-  const connCard = h("section", { class: "card" }, [
-    h("h2", { class: "conn-title" }, [
-      "连接设置",
-      h("span", { id: "conn-status", class: "conn-status-dot status-idle", title: "未测试连接" }, []),
+  // 连接表单常驻 DOM(id 供测试/脚本引用),但默认藏在 hidden host 里;
+  // 打开「连接管理」时移入弹层,关闭时移回——主界面不再常驻一张表单。
+  const connPanel = h("div", { class: "conn-panel", id: "conn-panel" }, [
+    h("div", { class: "grid2" }, [
+      field("Provider 名", "input-provider", "各工具中的路由名(默认 axon)", "axon"),
+      field("配置名(可留空)", "input-display", "连接列表与各工具里显示的名字;留空则用 Provider 名", "Axon"),
     ]),
-    h("div", { class: "card-body" }, [
-      h("div", { class: "grid2" }, [
-        field("Provider 名", "input-provider", "各工具中的路由名(默认 axon)", "axon"),
-        field("显示名", "input-display", "配置界面展示名", "Axon"),
-      ]),
-      field("Base URL", "input-base", "OpenAI 兼容网关地址,如 https://gateway.example/v1", ""),
-      field("API Key", "input-key", "网关凭据", "", "password", true),
-      field("Anthropic 端点(Claude 用,可留空)", "input-anthropic", "留空自动推导:base_url 的 /api/v1 → /api/anthropic", ""),
-      h("div", { class: "row" }, [
-        h("button", { id: "btn-test", class: "btn", type: "button", title: "测试连接:拉取网关模型列表并保存配置" }, ["测试"]),
-        h("button", { id: "btn-save", class: "btn btn-ghost", type: "button", title: "保存配置(写入 config.json)" }, ["保存"]),
-        h("button", { id: "btn-del-config", class: "btn btn-danger", type: "button", title: "删除已保存的网关配置" }, ["删除"]),
-      ]),
+    field("Base URL", "input-base", "OpenAI 兼容网关地址,如 https://gateway.example/v1", ""),
+    h("div", { id: "proxy-endpoint-hint", class: "hint proxy-endpoint-hint", hidden: "hidden" }, []),
+    field("API Key", "input-key", "网关凭据", "", "password", true),
+    field("Anthropic 端点(Claude 用,可留空)", "input-anthropic", "留空自动推导:/api/v1 → /api/anthropic", ""),
+    h("div", { class: "row conn-actions" }, [
+      h("button", { id: "btn-test", class: "btn", type: "button", title: "连接并保存:拉取模型列表,成功后设为当前连接" }, ["连接并保存"]),
+      h("button", { id: "btn-set-active", class: "btn btn-ghost", type: "button", title: "只切换为当前连接,不重新拉取模型" }, ["设为当前"]),
+      h("button", { id: "btn-save", class: "btn btn-ghost", type: "button", title: "只保存当前连接,不重新拉取模型" }, ["保存"]),
+      h("button", { id: "btn-del-config", class: "btn btn-danger", type: "button", title: "删除这套连接" }, ["删除"]),
     ]),
   ]);
 
+  // 输入即清掉该字段的必填错误标记
+  connPanel.querySelectorAll("input").forEach((el) => {
+    el.addEventListener("input", () => {
+      el.classList.remove("invalid");
+      el.removeAttribute("aria-invalid");
+    });
+  });
+
   const modelsCard = h("section", { class: "card models-sidebar card-lockable" }, [
-    h("h2", { class: "models-title" }, [
-      "模型列表",
+    h("h2", { class: "models-title", "aria-label": "模型列表" }, [
+      h("span", { id: "models-title-text" }, ["模型列表"]),
       h("div", { class: "fetch-right" }, [
         h("span", { id: "model-count", class: "hint" }, []),
-        h("button", { id: "btn-fetch", class: "btn btn-tool", type: "button", title: "拉取模型(/models)" }, ["刷新"]),
+        h("button", { id: "btn-fetch", class: "btn btn-tool", type: "button", title: "重新拉取模型列表(/models),并保存配置" }, ["重新拉取"]),
       ]),
     ]),
-    h("label", { class: "row toggle" }, [
+    h("label", { class: "row toggle", id: "doubao-filter-row" }, [
       h("input", { id: "chk-exclude-doubao", type: "checkbox", checked: "checked" }),
       h("span", {}, ["过滤 Doubao 系模型"]),
     ]),
-    h("div", { id: "models-list", class: "models-list" }, [h("div", { class: "log-empty" }, ["填写网关后点 ↻ 拉取模型列表"])]),
-    h("div", { class: "card-overlay" }, []),
+    // 选中 Agent 时:配置状态(与状态弹窗同内容)+ 已配置模型编辑器
+    h("div", { id: "agent-panel", class: "agent-panel", hidden: "hidden" }, []),
+    h("div", { id: "models-list", class: "models-list" }, [h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"])]),
+    h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
 
   const toolsCard = h("section", { class: "card card-lockable" }, [
-    h("h2", { class: "tools-title" }, [
+    h("h2", { class: "tools-title", "aria-label": "工具接入" }, [
       "工具接入",
-      h("div", { class: "tools-title-right" }, [
-        h("button", { id: "btn-agent-inventory", class: "btn btn-tool", type: "button", title: "查看各 Agent 的接入详情、当前 provider 与同凭据重复项" }, ["详情"]),
-        h("button", { id: "btn-refresh-all-models", class: "btn btn-tool", type: "button", title: "刷新全部模型列表(仅更新各 Agent 的模型条目,不改 base_url / 密钥 / 默认模型)" }, ["刷新"]),
-        h("button", { id: "btn-upgrade-all", class: "btn-upgrade-all", type: "button", title: "升级全部(有新版本的 Agent)" }, ["升级"]),
-        helpTipIcon(),
+      h("div", { class: "tools-title-right" }, [helpTipIcon()]),
+    ]),
+    // 全局操作独立成一条工具栏:不再与标题同排,避免看起来像列表的表头
+    h("div", { class: "tools-toolbar" }, [
+      h("span", { class: "tools-toolbar-hint" }, ["全部 Agent"]),
+      h("div", { class: "tools-toolbar-actions" }, [
+        h("button", { id: "btn-agent-inventory", class: "btn btn-tool", type: "button", title: "查看各 Agent 的接入详情、当前 provider 与同凭据重复项" }, ["接入详情"]),
+        h("button", { id: "btn-refresh-all-models", class: "btn btn-tool", type: "button", title: "同步全部模型列表(仅更新各 Agent 的模型条目,不改 base_url / 密钥 / 默认模型)" }, ["同步模型"]),
+        h("button", { id: "btn-upgrade-all", class: "btn btn-upgrade-all", type: "button", title: "升级全部(有新版本的 Agent)" }, ["升级"]),
       ]),
     ]),
     h("div", { class: "card-body" }, [
-      toolCard("claude", "Claude Code", ["config", "status", "restore"]),
-      toolCard("codex", "Codex", ["config", "refresh", "models", "status", "restore"], codexAccountToggle()),
+      toolCard("claude", "Claude Code", ["config", "status", "restore"], claudeProxySwitch()),
+      toolCard(
+        "codex",
+        "Codex",
+        ["config", "refresh", "models", "status", "restore"],
+        h("div", { class: "tool-extra" }, [codexAccountToggle(), codexProxySwitch()]),
+      ),
       toolCard("dsh", "DeepSeek Harness (dsh)", ["config", "refresh", "status", "restore"]),
       toolCard("pi", "Pi agent", ["config", "status", "restore"]),
       toolCard("omp", "Oh My Pi", ["config", "refresh", "status", "restore"]),
@@ -138,11 +177,11 @@ function build(): void {
       toolCard("codebuddy", "CodeBuddy", ["config", "refresh", "status", "restore"]),
       toolCard("hermes", "Hermes", ["config", "refresh", "status", "restore"]),
     ]),
-    h("div", { class: "card-overlay" }, []),
+    h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
 
   root.append(
-    h("div", { id: "toast-container", class: "toast-container" }, []),
+    h("div", { id: "toast-container", class: "toast-container", role: "status", "aria-live": "polite" }, []),
     h("header", { class: "header" }, [
       h("div", { class: "brand" }, [
         h("img", { class: "brand-icon", src: "/app-icon.png", alt: "Axon" }),
@@ -151,10 +190,10 @@ function build(): void {
             h("h1", {}, ["Axon"]),
             h("span", { id: "app-version", class: "version" }, ["v…"]),
           ]),
-          h("span", { class: "subtitle" }, ["把自有的 OpenAI 兼容网关配置到各 Agent 工具"]),
+          h("span", { class: "subtitle" }, ["统一接入自有模型网关"]),
         ]),
       ]),
-      proxyWidget(),
+      headerRight(),
     ]),
 
     h("div", { id: "guide-banner", class: "guide-banner" }, [
@@ -162,21 +201,31 @@ function build(): void {
       h("button", { id: "guide-close", class: "guide-close", type: "button", title: "关闭引导" }, ["×"]),
     ]),
 
-    h("main", { class: "main" }, [
-      modelsCard,
-      h("div", { class: "col col-conn" }, [connCard]),
-      h("div", { class: "col" }, [toolsCard]),
-    ]),
+    h("div", { id: "conn-host", class: "conn-host", hidden: "hidden" }, [connPanel]),
 
-    h("footer", { id: "footer", class: "footer" }, [
-      h("div", { id: "footer-handle", class: "footer-handle", title: "拖拽调整高度" }, [
-        h("button", { id: "btn-expand-log", class: "btn-expand", type: "button", title: "展开日志面板" }, [icon("chevron-up")]),
-      ]),
-      h("div", { id: "output", class: "output" }, [
-        h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]),
+    // 主界面:左列模型列表一到底部;右列工具接入在上、终端输出在下
+    h("main", { class: "main" }, [
+      h("div", { class: "col col-models" }, [modelsCard]),
+      h("div", { class: "col col-right" }, [
+        toolsCard,
+        h("footer", { id: "footer", class: "footer" }, [
+          h("div", { id: "footer-handle", class: "footer-handle", title: "拖拽调整高度" }, [
+            h("button", { id: "btn-expand-log", class: "btn-expand", type: "button", title: "展开日志面板" }, [icon("chevron-up")]),
+          ]),
+          h("div", { id: "output", class: "output" }, [
+            h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]),
+          ]),
+        ]),
       ]),
     ]),
   );
+
+  // 窗口宽度跨过阈值时,行内动作列数跟着变(不是永远把多出来的动作收在「⋯」里)
+  actionSlotsCurrent = actionSlots();
+  window.addEventListener("resize", () => {
+    window.clearTimeout(actionResizeTimer);
+    actionResizeTimer = window.setTimeout(() => syncActionSlots(), 120);
+  });
 }
 
 function field(label: string, id: string, placeholder: string, value: string, type = "text", reveal = false): El {
@@ -199,6 +248,14 @@ function field(label: string, id: string, placeholder: string, value: string, ty
   return h("label", { class: "field" }, [
     h("span", { class: "field-label" }, [label]),
     h("div", { class: "input-wrap" }, [input, eye]),
+  ]);
+}
+
+/** 未连接时卡片蒙层里的引导:说明原因 + 直接跳到 Base URL 输入框。 */
+function overlayCta(): El {
+  return h("div", { class: "overlay-cta" }, [
+    h("span", {}, ["先完成网关连接,这里才会启用"]),
+    h("button", { class: "btn btn-small", type: "button", "data-focus": "input-base" }, ["去填写"]),
   ]);
 }
 
@@ -239,12 +296,20 @@ function stateIcon(name: string, id: string, cls: string): SVGSVGElement {
   return el;
 }
 
-/** 安装检测图标:CLI 工具参与 PATH/目录检测;桌面应用(WorkBuddy/CodeBuddy)只置灰提示。 */
-function installIcon(id: string): SVGSVGElement {
-  if (!DESKTOP_TOOLS.has(id)) return stateIcon("package", `agent-dot-${id}`, "checking");
-  const el = stateIcon("package", `agent-dot-${id}`, "desktop");
-  el.setAttribute("title", "桌面应用(无 CLI,不做安装检测)");
-  return el;
+/** 安装检测图标:CLI 工具参与 PATH/目录检测;桌面应用(WorkBuddy/CodeBuddy)只置灰提示。
+    外层用 button 承载点击,保证键盘/触屏可达(图形本身 14px,不满足 24px 目标)。 */
+function installIcon(id: string, name: string): El {
+  const desktop = DESKTOP_TOOLS.has(id);
+  const svg = stateIcon("package", `agent-dot-${id}`, desktop ? "desktop" : "checking");
+  if (desktop) svg.setAttribute("title", "桌面应用(无 CLI,不做安装检测)");
+  const attrs: Record<string, string> = {
+    id: `agent-btn-${id}`,
+    class: "agent-install",
+    type: "button",
+    "aria-label": desktop ? `${name}:桌面应用,不做 CLI 检测` : `${name}:安装检测`,
+  };
+  if (desktop) attrs.disabled = "disabled";
+  return h("button", attrs, [svg]);
 }
 
 /** 工具接入卡片标题行右侧的「?」图标:悬停展示图标与按钮说明(用真实图标,不用文字描述形状)。 */
@@ -266,14 +331,17 @@ function toolsHelpContent(): El {
     btn("还原", "从备份恢复(可重命名/删除/编辑备份内容;「清理自动备份」按文件保留最近 10 个)"),
     btn("生成", "Reasonix:生成鉴权 Token"),
     btn("关闭", "Reasonix:关闭鉴权"),
-    h("div", { class: "tip-note" }, ["Codex 卡片上的「自建网关 / 官方账号」= 该工具指向本 app 写入的网关,还是用 ChatGPT 官方登录"]),
+    h("div", { class: "tip-note" }, ["Codex 行右侧的「自建网关 / 官方账号」= 该工具指向本 app 写入的网关,还是用 ChatGPT 官方登录;切换需二次确认"]),
+    h("div", { class: "tip-note" }, ["行内「代理」开关:Codex = Responses→Chat 转换(官方账号模式自动隐藏并停用);Claude = Anthropic Messages→Chat 转换,模型按「配置」里的 Claude 模型映射解析(去 [1m]/[200k] 后缀,claude-*-opus/sonnet/haiku 按角色映射)"]),
   ]);
 }
 
 function helpTipIcon(): El {
-  const tip = h("span", { class: "help-tip" }, ["?"]);
+  const tip = h("button", { class: "help-tip", type: "button", "aria-label": "图标与按钮说明" }, ["?"]);
   tip.addEventListener("mouseenter", () => showTip(tip, toolsHelpContent()));
   tip.addEventListener("mouseleave", hideTip);
+  tip.addEventListener("focus", () => showTip(tip, toolsHelpContent()));
+  tip.addEventListener("blur", hideTip);
   return tip;
 }
 
@@ -281,93 +349,158 @@ function helpTipIcon(): El {
 // Header 右侧:Codex 转换代理(端口固定展示 + 开关 + 帮助悬浮说明)
 // ---------------------------------------------------------------------------
 
-/** 代理帮助悬浮内容。 */
-function proxyHelpContent(): El {
-  const wrap = h("div", {}, []);
-  wrap.append(
-    h("div", { class: "tip-row" }, [
-      h("span", {}, ["Codex 转换代理:把 Codex 的 Responses 请求经本机代理转成 Chat Completions 发给网关"]),
-    ]),
-    h("div", { class: "tip-note" }, [
-      "解决网关卡 gpt-5.6 家族 /responses 不可用导致的 502;其它模型代理纯透传。",
-      "端口固定为 17321,仅供查看;默认开启。关闭后 Codex 直连网关,gpt-5.6 家族可能报 502/不可用。",
-    ]),
+// ---------------------------------------------------------------------------
+// 代理开关:Codex(Responses↔Chat)/ Claude(Anthropic Messages↔Chat)
+// 开关放在各自 Agent 行内;Codex 官方账号模式下隐藏并停用。
+// ---------------------------------------------------------------------------
+
+/** 行内紧凑开关(原生 checkbox,可键盘操作)。 */
+function proxySwitchEl(kind: "codex" | "claude", enabled: boolean, title: string): El {
+  const input = h("input", { type: "checkbox", id: `chk-${kind}-proxy`, "aria-label": title });
+  (input as HTMLInputElement).checked = enabled;
+  const label = h("label", { class: "proxy-toggle", id: `${kind}-proxy-wrap`, title }, [
+    input,
+    h("span", { class: "proxy-track" }, [h("span", { class: "proxy-thumb" }, [])]),
+    h("span", { class: "proxy-text" }, ["代理"]),
+  ]);
+  input.addEventListener("change", () => {
+    const on = (input as HTMLInputElement).checked;
+    if (kind === "codex") void toggleCodexProxy(on, input as HTMLInputElement);
+    else void toggleClaudeProxy(on, input as HTMLInputElement);
+  });
+  return label;
+}
+
+function codexProxySwitch(): El {
+  const port = config.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT;
+  return proxySwitchEl(
+    "codex",
+    config.codexProxy?.enabled ?? true,
+    `Codex 转换代理 localhost:${port}:把 Codex 的 Responses 请求转成 Chat Completions 发给网关;官方账号模式下自动停用`,
   );
-  return wrap;
 }
 
-/** 代理端口展示(固定,不可修改;实际主机随代理状态刷新)。 */
-function proxyPortLabel(): El {
-  return h("span", { class: "proxy-port", id: "proxy-port" }, [`localhost:${CODX_PROXY_DEFAULT_PORT}`]);
+function claudeProxySwitch(): El {
+  const port = config.claudeProxy?.port ?? CLAUDE_PROXY_DEFAULT_PORT;
+  return proxySwitchEl(
+    "claude",
+    config.claudeProxy?.enabled ?? false,
+    `Claude 转换代理 localhost:${port}:把 Anthropic Messages 转成 Chat Completions,并按「Claude 模型映射」把角色模型解析到网关模型`,
+  );
 }
 
-/** 开关:默认开启;关闭需二次确认(影响 Codex 运行)。 */
-function proxyToggle(): El {
-  const sw = h("input", { type: "checkbox", id: "chk-proxy-switch", checked: "checked" });
-  sw.addEventListener("change", () => {
-    const box = sw as HTMLInputElement;
-    if (box.checked) {
-      void proxySwitchOn(box);
+/** 连接表单里的「生效端点」提示:代理决定 Agent 写入哪个端点,Base URL 始终是网关上游。 */
+function syncProxyEndpointHint(): void {
+  const el = document.getElementById("proxy-endpoint-hint");
+  if (!el) return;
+  const parts: string[] = [];
+  if (config.claudeProxy?.enabled) parts.push(`Claude → http://localhost:${config.claudeProxy.port ?? CLAUDE_PROXY_DEFAULT_PORT}`);
+  if (config.codexAccount !== "official" && (config.codexProxy?.enabled ?? true)) {
+    parts.push(`Codex → http://localhost:${config.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT}`);
+  }
+  el.hidden = parts.length === 0;
+  el.textContent = parts.length > 0
+    ? `代理端点: ${parts.join(" · ")}(写入 Agent;Base URL 仍是网关上游,不会被改写)`
+    : "";
+}
+
+/** 开启/关闭 Codex 转换代理:开关即改写已写入的 Codex 端点(强绑定);关闭需二次确认。 */
+async function toggleCodexProxy(on: boolean, input: HTMLInputElement): Promise<void> {
+  if (!on) {
+    const ok = await confirmDialogAsync(
+      "关闭 Codex 转换代理后,Codex 将直接连接网关。若网关卡 /responses 不可用(如 gpt-5.6 家族),请求会报 502 或「Model resources are currently busy」。确定关闭?",
+    );
+    if (!ok) {
+      input.checked = true;
       return;
     }
-    // 关闭:先弹二次确认;未确认时把开关恢复为开
-    confirmDialog(
-      "关闭 Codex 转换代理后,Codex 将直接连接网关。若网关卡 /responses 不可用(如 gpt-5.6 家族),请求会报 502 或「Model resources are currently busy」。确定关闭?",
-      () => void proxySwitchOff(box),
-      "关闭代理",
-      "取消",
-      "btn-danger-solid",
-    );
-    box.checked = true; // 确认后才真正关闭
-  });
-  return h("label", { class: "switch" }, [sw, h("span", { class: "slider" }, [])]);
-}
-
-async function proxySwitchOn(box: HTMLInputElement): Promise<void> {
-  config.codexProxy = { enabled: true, port: CODX_PROXY_DEFAULT_PORT };
-  await bridge.saveAppConfig(config).catch(() => {});
+  }
+  config.codexProxy = { enabled: on, port: CODX_PROXY_DEFAULT_PORT };
+  await persistConfig();
+  if (on) {
+    const started = await ensureCodexProxy();
+    if (!started) {
+      input.checked = false;
+      config.codexProxy = { enabled: false, port: CODX_PROXY_DEFAULT_PORT };
+      await persistConfig();
+      notify("Codex 转换代理启动失败,请检查网关地址与端口占用", "error");
+      return;
+    }
+  } else {
+    await bridge.proxyStop().catch(() => {});
+  }
+  // 强绑定:已写入的 Codex 端点跟随开关改指代理/网关(未写入过则等「配置」按开关写入)
+  let synced = false;
   try {
-    const codexHome = await bridge.codexHome();
-    const st = await bridge.proxyStart(CODX_PROXY_DEFAULT_PORT, config.baseUrl, CODX_PROXY_CONVERT_PATTERN, await bridge.joinPath(codexHome, "models.json"));
-    updateProxyBadge(st.codexHost, st.port);
-    notify(`Codex 转换代理已开启(${st.codexHost}:${st.port})${st.hijackWarning ? ",注意:" + st.hijackWarning : ""}`, "info");
+    const r = await flows.syncCodexProxyEndpoint(config);
+    log(r.lines);
+    synced = r.changed;
   } catch (e) {
-    notify(`代理启动失败: ${e}`, "error");
-    box.checked = false;
-    config.codexProxy = { enabled: false, port: CODX_PROXY_DEFAULT_PORT };
-    void bridge.saveAppConfig(config).catch(() => {});
+    notify(`Codex 端点同步失败: ${e}(请点「配置」重写)`, "error");
   }
+  void detectAgentConfigOne("codex");
+  syncProxyEndpointHint();
+  notify(on ? `Codex 转换代理已开启${synced ? ",端点已改指本机代理" : ""}` : `Codex 转换代理已关闭${synced ? ",端点已改回网关" : ""}`, "info");
 }
 
-async function proxySwitchOff(box: HTMLInputElement): Promise<void> {
+/** 开启/关闭 Claude 转换代理;已配置过 Claude 时顺带改写 settings.json 的端点。 */
+async function toggleClaudeProxy(on: boolean, input: HTMLInputElement): Promise<void> {
+  const prev = config.claudeProxy;
+  config.claudeProxy = { enabled: on, port: CLAUDE_PROXY_DEFAULT_PORT };
+  await persistConfig();
+  if (on) {
+    try {
+      await flows.ensureClaudeProxy(config);
+    } catch (e) {
+      input.checked = false;
+      config.claudeProxy = prev ?? { enabled: false, port: CLAUDE_PROXY_DEFAULT_PORT };
+      await persistConfig();
+      notify(`Claude 转换代理启动失败: ${e}`, "error");
+      return;
+    }
+  } else {
+    await bridge.claudeProxyStop().catch(() => {});
+  }
+  await reapplyClaudeConfig();
+  void detectAgentConfigOne("claude");
+  syncProxyEndpointHint();
+  notify(
+    on
+      ? "Claude 转换代理已开启(端点指向本机;已配置过 Claude 的会同步改写)"
+      : "Claude 转换代理已关闭(Claude 直连 Anthropic 端点)",
+    "info",
+  );
+}
+
+/** Claude 已接入时,按当前代理开关重写 settings.json(未配置过则等用户点「配置」)。 */
+async function reapplyClaudeConfig(): Promise<void> {
   try {
-    await bridge.proxyStop();
-  } catch {
-    // 停止失败不阻塞;状态可能已死
+    const chk = await flows.detectAgentConfig("claude", config);
+    if (chk.state === "missing") return;
+    const roles = await flows.getClaudeCurrentRoles();
+    if (!roles) return;
+    const r = await flows.configureClaude(config, roles);
+    log(r.lines);
+    void detectAgentConfigOne("claude");
+  } catch (e) {
+    notify(`改写 Claude 配置失败: ${e}`, "error");
   }
-  box.checked = false;
-  config.codexProxy = { enabled: false, port: CODX_PROXY_DEFAULT_PORT };
-  await bridge.saveAppConfig(config).catch(() => {});
-  notify("Codex 转换代理已关闭(Codex 将直连网关)", "info");
-}
-
-/** 刷新 header 端口展示(实时主机/端口)。 */
-function updateProxyBadge(host: string | undefined, port: number | undefined): void {
-  const el = document.getElementById("proxy-port");
-  if (el) el.textContent = `${host ?? "localhost"}:${port ?? CODX_PROXY_DEFAULT_PORT}`;
 }
 
 // ---------------------------------------------------------------------------
 // Codex 账号模式:官方账号(ChatGPT 登录)/ 自建网关(本 app 写入)
 // ---------------------------------------------------------------------------
 
-/** Codex 卡片上的二选一切换条。 */
+/** Codex 行右侧的 radio 二选一(原生 radio:方向键可切换、读屏能播报)。 */
 function codexAccountToggle(): El {
-  const wrap = h("div", { class: "seg", id: "codex-account-seg" }, []);
+  const wrap = h("div", { class: "seg", id: "codex-account-seg", role: "radiogroup", "aria-label": "Codex 账号模式" }, []);
   const item = (mode: appcfg.CodexAccount, text: string, title: string): El => {
-    const b = h("button", { class: "seg-item", type: "button", title, "data-mode": mode }, [text]);
-    b.addEventListener("click", () => void run("切换 Codex 账号模式", () => setCodexAccount(mode)));
-    return b;
+    const input = h("input", { type: "radio", name: "codex-account-mode", value: mode });
+    // 原生 radio 的 change 在选中项上触发(方向键切换同样会触发)
+    input.addEventListener("change", () => {
+      if (input.checked) void run("切换 Codex 账号模式", () => setCodexAccount(mode));
+    });
+    return h("label", { class: "seg-item", "data-mode": mode, title }, [input, h("span", {}, [text])]);
   };
   wrap.append(
     item("custom", "自建网关", "Codex 指向你填写的网关(经本机转换代理);config.toml 写 model_provider / model / model_catalog_json"),
@@ -376,19 +509,39 @@ function codexAccountToggle(): El {
   return wrap;
 }
 
-/** 同步切换条选中态(载入表单 / 重置表单后调用)。 */
+/** 同步 radio 选中态(载入配置 / 切换完成后调用)。 */
 function syncCodexAccountToggle(): void {
-  document.querySelectorAll("#codex-account-seg .seg-item").forEach((el) => {
-    el.classList.toggle("active", el.getAttribute("data-mode") === config.codexAccount);
+  document.querySelectorAll<HTMLInputElement>("#codex-account-seg input[type=radio]").forEach((input) => {
+    const on = input.value === config.codexAccount;
+    input.checked = on;
+    input.closest(".seg-item")?.classList.toggle("active", on);
   });
+  // 官方账号模式不使用本 app 网关:代理开关隐藏(进程在 setCodexAccount 里停掉)
+  const wrap = document.getElementById("codex-proxy-wrap");
+  if (wrap) wrap.hidden = config.codexAccount === "official";
 }
 
 /** 切换账号模式:落盘后立刻按新模式改写 config.toml(已接入 Codex 时)。 */
 async function setCodexAccount(mode: appcfg.CodexAccount): Promise<void> {
   if (config.codexAccount === mode) return;
+  // 两种模式会互斥地改写 config.toml(并启停转换代理),切换前二次确认
+  const ok = await confirmDialogAsync(
+    mode === "official"
+      ? "切换到「官方账号」后,Codex 将改用 ChatGPT 登录:本 app 写入的 model_provider / model / 模型目录会被撤掉,转换代理会关闭。确认切换?"
+      : "切换到「自建网关」后,Codex 将指向当前网关:会改写 config.toml 并启动本机转换代理。确认切换?",
+  );
+  if (!ok) {
+    syncCodexAccountToggle();
+    return;
+  }
   config.codexAccount = mode;
+  if (mode === "official") {
+    // 官方模式不使用本 app 网关:立即停掉转换代理(偏好保留,切回自建时再拉起)
+    await bridge.proxyStop().catch(() => {});
+  }
   syncCodexAccountToggle();
   await persistConfig();
+  syncProxyEndpointHint();
   const chk = await flows.detectAgentConfig("codex", config);
   const label = mode === "official" ? "官方账号" : "自建网关";
   if (chk.state === "missing") {
@@ -409,23 +562,44 @@ async function setCodexAccount(mode: appcfg.CodexAccount): Promise<void> {
   if (!sel) return;
   const r = await flows.configureCodex(config, ids, sel);
   log(["—— Codex 账号模式:自建网关 ——", ...r.lines]);
+  if (config.codexProxy?.enabled ?? true) void ensureCodexProxy();
   notify("Codex 已切回自建网关(写入 provider 指向与本机转换代理)", "info");
   void detectAgentConfigOne("codex");
 }
 
-/** Header 右侧组件:端口 + 开关 + 帮助。 */
-function proxyWidget(): El {
-  const help = h("span", { class: "help-tip", id: "proxy-help" }, ["?"]);
-  help.addEventListener("mouseenter", () => showTip(help, proxyHelpContent()));
-  help.addEventListener("mouseleave", hideTip);
+/** Header 网关状态:红绿灯 + 当前配置名;地址收进 tooltip,点击打开连接管理。 */
+function gatewayChip(): El {
+  const chip = h("button", { id: "gw-chip", class: "gw-chip", type: "button", title: "连接管理:切换或维护网关连接" }, [
+    h("span", { id: "conn-status", class: "conn-status-dot status-idle", title: "未测试连接" }, []),
+    h("span", { id: "gw-name", class: "gw-name" }, ["未连接"]),
+  ]);
+  chip.addEventListener("click", () => openProfileModal());
+  return chip;
+}
+
+/** 把当前激活连接投影到 header 状态条:默认只显示配置名(=显示名),地址放 tooltip。 */
+function renderGatewayChip(): void {
+  const name = document.getElementById("gw-name");
+  const p = appcfg.activeProfile(config);
+  if (name) name.textContent = p?.displayName || p?.provider || "未连接";
+  const chip = document.getElementById("gw-chip");
+  if (chip) {
+    chip.title = p?.baseUrl
+      ? `连接管理:${p.displayName || p.provider} · ${p.baseUrl}${p.apiKey ? "" : "(未填 API Key)"}`
+      : "连接管理:尚未配置网关";
+  }
+}
+
+/** Header 右侧:当前配置 + 开机自启 + App 更新提示(代理开关已移入 Agent 行)。 */
+function headerRight(): El {
   return h("div", { class: "header-right" }, [
-    h("span", { class: "proxy-title" }, ["Codex 转换代理"]),
-    proxyPortLabel(),
-    proxyToggle(),
-    help,
+    gatewayChip(),
     h("span", { class: "header-divider" }, []),
     h("span", { class: "proxy-title" }, ["开机自启"]),
     autostartToggle(),
+    h("span", { class: "header-divider" }, []),
+    h("span", { class: "proxy-title" }, ["调试"]),
+    debugToggle(),
     h("span", { class: "header-divider" }, []),
     appUpdateWidget(),
   ]);
@@ -481,7 +655,7 @@ async function checkAppUpdate(force = false): Promise<void> {
 
 /** 开机自启开关(header):状态由 OS 侧(LaunchAgent/注册表)真实回填。 */
 function autostartToggle(): El {
-  const sw = h("input", { type: "checkbox", id: "chk-autostart" });
+  const sw = h("input", { type: "checkbox", id: "chk-autostart", "aria-label": "开机自启" });
   sw.addEventListener("change", () => void toggleAutostart(sw as HTMLInputElement));
   return h("label", { class: "switch" }, [sw, h("span", { class: "slider" }, [])]);
 }
@@ -498,6 +672,171 @@ async function toggleAutostart(box: HTMLInputElement): Promise<void> {
   } catch (e) {
     notify(`设置开机自启失败: ${e}`, "error");
     box.checked = await fallbackAutostartChecked(box.checked, autostartIsEnabled); // 回滚到真实状态
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 调试模式:本地 HTTP 接口(供 MCP 读取配置/日志/Agent 状态并触发白名单动作)
+// ---------------------------------------------------------------------------
+
+let debugOn = false;
+let debugPort = 17324;
+let debugPollTimer = 0;
+let debugSnapshotTimer = 0;
+
+function debugToggle(): El {
+  const sw = h("input", { type: "checkbox", id: "chk-debug", "aria-label": "调试模式" });
+  sw.addEventListener("change", () => void toggleDebug(sw as HTMLInputElement));
+  return h(
+    "label",
+    {
+      class: "switch",
+      title: "调试模式:仅在本机 127.0.0.1:17324 暴露配置(默认脱敏)/日志/Agent 状态,供 MCP 读取;默认关闭",
+    },
+    [sw, h("span", { class: "slider" }, [])],
+  );
+}
+
+async function toggleDebug(box: HTMLInputElement): Promise<void> {
+  const on = box.checked;
+  const port = config.debug?.port ?? 17324;
+  if (on) {
+    try {
+      const st = await bridge.debugStart(port);
+      debugOn = true;
+      debugPort = st.port ?? port;
+      config.debug = { enabled: true, port: debugPort };
+      await persistConfig();
+      startDebugLoops();
+      notify(`调试模式已开启: ${st.url ?? `http://127.0.0.1:${debugPort}`}(仅本机;MCP: node scripts/axon-mcp.mjs)`, "info");
+    } catch (e) {
+      box.checked = false;
+      debugOn = false;
+      notify(`调试模式启动失败: ${e}`, "error");
+    }
+    return;
+  }
+  debugOn = false;
+  stopDebugLoops();
+  await bridge.debugStop().catch(() => {});
+  config.debug = { enabled: false, port: debugPort };
+  await persistConfig();
+  notify("调试模式已关闭", "info");
+}
+
+/** 启动时按配置恢复调试服务。 */
+async function syncDebugOnBoot(): Promise<void> {
+  const box = document.getElementById("chk-debug") as HTMLInputElement | null;
+  if (!config.debug?.enabled) {
+    if (box) box.checked = false;
+    return;
+  }
+  try {
+    const st = await bridge.debugStart(config.debug.port ?? 17324);
+    debugOn = true;
+    debugPort = st.port ?? 17324;
+    if (box) box.checked = true;
+    startDebugLoops();
+  } catch (e) {
+    debugOn = false;
+    if (box) box.checked = false;
+    console.warn("[debug]", e);
+  }
+}
+
+function startDebugLoops(): void {
+  stopDebugLoops();
+  debugPollTimer = window.setInterval(() => {
+    void bridge
+      .debugPollCommands()
+      .then((cmds) => {
+        for (const c of cmds) void handleDebugCommand(c);
+      })
+      .catch(() => {});
+  }, 500);
+  debugSnapshotTimer = window.setInterval(() => void pushDebugAgents(), 30000);
+  void pushDebugAgents();
+}
+
+function stopDebugLoops(): void {
+  if (debugPollTimer) window.clearInterval(debugPollTimer);
+  if (debugSnapshotTimer) window.clearInterval(debugSnapshotTimer);
+  debugPollTimer = 0;
+  debugSnapshotTimer = 0;
+}
+
+const toolLabel = (tool: string): string => toolSpecs.find((s) => s.id === tool)?.name ?? tool;
+
+/** 把各 Agent 的配置检测快照推给后端(/agents)。 */
+async function pushDebugAgents(): Promise<void> {
+  if (!debugOn) return;
+  const tools = [...Object.keys(AGENT_CLIS), ...DESKTOP_TOOLS];
+  const out: Record<string, unknown>[] = [];
+  for (const tool of tools) {
+    try {
+      const r = await flows.detectAgentConfig(tool, config);
+      out.push({
+        tool,
+        label: toolLabel(tool),
+        state: r.state,
+        baseUrl: r.baseUrl,
+        expectedBaseUrl: r.expectedBaseUrl,
+        keyMatches: r.keyMatches,
+      });
+    } catch (e) {
+      out.push({ tool, label: toolLabel(tool), error: String(e) });
+    }
+  }
+  await bridge
+    .debugPushAgents({
+      updatedAt: new Date().toISOString(),
+      provider: config.provider,
+      baseUrl: config.baseUrl,
+      tools: out,
+    })
+    .catch(() => {});
+}
+
+/** 执行 MCP 排入的白名单动作,并把结果回报给后端。 */
+async function handleDebugCommand(cmd: bridge.DebugCommand): Promise<void> {
+  try {
+    let result: unknown;
+    switch (cmd.action) {
+      case "ping":
+        result = { pong: true };
+        break;
+      case "snapshot_agents":
+        await pushDebugAgents();
+        result = { pushed: true };
+        break;
+      case "detect_agent": {
+        const tool = String(cmd.args?.tool ?? "");
+        if (!tool) throw new Error("缺少 tool");
+        result = await flows.detectAgentConfig(tool, config);
+        break;
+      }
+      case "refresh_models": {
+        const ids = await refreshModelsForActive();
+        result = { models: ids ?? readModelIds(), count: (ids ?? readModelIds()).length };
+        break;
+      }
+      case "get_state":
+        result = {
+          provider: config.provider,
+          displayName: config.displayName,
+          baseUrl: config.baseUrl,
+          codexAccount: config.codexAccount,
+          codexProxy: config.codexProxy,
+          claudeProxy: config.claudeProxy,
+          models: readModelIds(),
+        };
+        break;
+      default:
+        throw new Error(`不支持的动作 ${cmd.action}`);
+    }
+    await bridge.debugPostResult(cmd.id, true, result);
+  } catch (e) {
+    await bridge.debugPostResult(cmd.id, false, { error: String(e) }).catch(() => {});
   }
 }
 
@@ -560,44 +899,187 @@ function customSelect(
   return { el: wrap, value: () => current, set };
 }
 
-/** 工具卡片动作:key 段进 DOM id(ASCII,供测试与脚本引用),label 是两字按钮文案。 */
-const ACTIONS: Record<string, { label: string; title: string }> = {
-  config: { label: "配置", title: "配置(覆盖现有配置;外部改动过才备份 .bak-*)" },
-  refresh: { label: "刷新", title: "仅更新模型列表:只写模型相关配置,不改 base_url / 密钥 / 默认模型(外部改动过才备份)" },
-  models: { label: "选模", title: `选择 Codex 可见模型(${CODX_MAX_LISTED_MODELS} 个上限;未选中的写 visibility=hide,仅在 models.json 里生效)` },
-  status: { label: "状态", title: "查看配置状态" },
-  restore: { label: "还原", title: "从备份还原" },
-  token: { label: "生成", title: "生成鉴权 Token" },
-  authoff: { label: "关闭", title: "关闭鉴权" },
+/** 工具卡片动作:key 段进 DOM id(ASCII,供测试与脚本引用);label 是行内两字按钮,menuLabel 是「⋯」菜单里的完整文案。 */
+const ACTIONS: Record<string, { label: string; menuLabel: string; title: string }> = {
+  config: { label: "配置", menuLabel: "配置", title: "配置(覆盖现有配置;外部改动过才备份 .bak-*)" },
+  refresh: { label: "同步", menuLabel: "同步模型列表", title: "仅更新模型列表:只写模型相关配置,不改 base_url / 密钥 / 默认模型(外部改动过才备份)" },
+  models: { label: "选模", menuLabel: "选择可见模型", title: `选择 Codex 可见模型(${CODX_MAX_LISTED_MODELS} 个上限;未选中的写 visibility=hide,仅在 models.json 里生效)` },
+  status: { label: "状态", menuLabel: "查看配置状态", title: "查看配置状态" },
+  restore: { label: "还原", menuLabel: "从备份还原", title: "从备份还原" },
+  token: { label: "生成", menuLabel: "生成鉴权 Token", title: "生成鉴权 Token" },
+  authoff: { label: "关闭", menuLabel: "关闭鉴权", title: "关闭鉴权" },
+  edit: { label: "详情", menuLabel: "编辑配置文件", title: "查看并编辑该 Agent 的配置文件(带行号与格式校验)" },
 };
+
+/** 行内动作的列顺序:同一类动作永远落在同一列,跨行纵向对齐。 */
+const ACTION_SLOTS = ["config", "refresh", "status", "edit"];
+/** 破坏性/低频动作永远收进「⋯」,不随宽度外露(Reasonix 的「生成」也在内)。 */
+const MENU_ONLY = new Set(["restore", "authoff", "token"]);
+
+/** 视口越宽,行内多显示一列;窄屏把低优先级动作收进「⋯」。 */
+function actionSlots(): number {
+  const w = window.innerWidth;
+  if (w >= 1280) return 4;
+  if (w >= 1120) return 3;
+  return 2;
+}
+
+type ToolSpec = {
+  id: string;
+  name: string;
+  actions: string[];
+  extra: El | null;
+  grid?: El;
+  menu?: El;
+  more?: El;
+  buttons?: Map<string, El>;
+};
+const toolSpecs: ToolSpec[] = [];
+let actionSlotsCurrent = 0;
+let actionResizeTimer = 0;
 
 /** 桌面应用(无 CLI 可检测):不参与安装/升级检测,只做配置一致性检测。 */
 const DESKTOP_TOOLS = new Set(["workbuddy", "codebuddy"]);
 
 function toolCard(id: string, name: string, actions: string[], extra?: El | null): El {
-  const buttons = actions.map((a) => {
-    const act = ACTIONS[a];
-    return h("button", { class: "btn btn-tool", id: `btn-${id}-${a}`, title: act.title }, [act.label]);
-  });
+  // 每个 Agent 都带「详情」:打开其配置文件的编辑器(行号 + 格式校验)
+  const spec: ToolSpec = { id, name, actions: [...actions.filter((a) => a !== "edit"), "edit"], extra: extra ?? null };
+  toolSpecs.push(spec);
   const extBadge =
     id === "pi"
       ? h("button", { id: "agent-ext-pi", class: "agent-ext", type: "button", style: "display:none", title: "更新 Pi 扩展(packages;pi update --extensions,即点即更,不更新 pi 本体)" }, ["ext"])
       : null;
-  return h("div", { class: "tool" }, [
+  const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
       h("div", { class: "tool-left" }, [
         // 安装状态:包裹盒(桌面应用无 CLI,置灰且不参与检测)
-        installIcon(id),
-        stateIcon("sliders", `agent-cfg-dot-${id}`, "checking"), // 配置一致性:滑杆
+        installIcon(id, name),
+        // 配置一致性不再占一列:选中该 Agent 时,状态详情显示在左侧模型卡片顶部
         h("span", { class: "tool-name" }, [name]),
         // Pi 扩展角标放名字之后,避免把 agent 名与其他行横向错位
         ...(extBadge ? [extBadge] : []),
       ]),
-      h("div", { class: "tool-actions" }, buttons),
     ]),
-    // 额外控件(Codex 账号模式)单独一行:挤在同一行会把动作按钮顶到折行
-    ...(extra ? [h("div", { class: "tool-sub" }, [extra])] : []),
   ]);
+  renderToolActions(spec, row);
+  return row;
+}
+
+function actionBtn(spec: ToolSpec, key: string, label: string): El {
+  return h("button", { class: "btn btn-tool", id: `btn-${spec.id}-${key}`, type: "button", title: ACTIONS[key].title }, [label]);
+}
+
+/** 按当前视口重排某行的动作区:按钮只创建一次(事件绑定不会丢),跨桶时在
+ *  行内网格与「⋯」菜单之间移动同一个元素;列位固定,同类动作跨行纵向对齐。 */
+function renderToolActions(spec: ToolSpec, row?: El): void {
+  const host = row ?? document.getElementById(`tool-${spec.id}`);
+  if (!host || !host.querySelector(".tool-main")) return;
+
+  if (!spec.buttons) {
+    spec.buttons = new Map(spec.actions.map((a) => [a, actionBtn(spec, a, ACTIONS[a].label)]));
+    spec.menu = h("div", { class: "tool-menu", id: `menu-${spec.id}`, role: "menu" }, []);
+    spec.more = h(
+      "button",
+      { id: `btn-${spec.id}-more`, class: "btn btn-tool btn-more", type: "button", title: "更多操作", "aria-haspopup": "menu", "aria-expanded": "false" },
+      ["⋯"],
+    );
+    spec.grid = h("div", { class: "action-grid" }, []);
+    bindToolMenu(spec.more, spec.menu);
+    // 额外控件(账号模式/代理开关)与动作区同一行,固定在列网格左侧
+    (host.querySelector(".tool-main") as El).append(
+      h("div", { class: "tool-actions" }, [...(spec.extra ? [spec.extra] : []), spec.grid]),
+    );
+    host.append(spec.menu);
+  }
+  const grid = spec.grid!;
+  const menu = spec.menu!;
+  const more = spec.more!;
+
+  const slots = actionSlots();
+  const allowed = new Set(ACTION_SLOTS.slice(0, slots));
+  for (const [a, btn] of spec.buttons!) {
+    const inline = allowed.has(a) && !MENU_ONLY.has(a);
+    const target = inline ? grid : menu;
+    if (btn.parentElement !== target) target.append(btn); // 移动节点:保留已绑定的监听器
+    btn.classList.toggle("btn-menu", !inline);
+    btn.classList.toggle("btn-menu-danger", !inline && MENU_ONLY.has(a));
+    btn.textContent = inline ? ACTIONS[a].label : ACTIONS[a].menuLabel;
+    if (inline) {
+      btn.style.gridColumn = String(ACTION_SLOTS.indexOf(a) + 1);
+      btn.style.gridRow = "1"; // 显式行号:移动过 DOM 后稀疏自动放置不会把状态挤到第二行
+      btn.removeAttribute("role");
+    } else {
+      btn.style.gridColumn = "";
+      btn.style.gridRow = "";
+      btn.setAttribute("role", "menuitem");
+    }
+  }
+
+  const hasMenu = menu.childElementCount > 0;
+  more.style.display = hasMenu ? "" : "none";
+  if (hasMenu && more.parentElement !== grid) grid.append(more);
+  more.style.gridColumn = String(slots + 1);
+  more.style.gridRow = "1";
+  grid.style.gridTemplateColumns = `repeat(${slots}, 42px)` + (hasMenu ? " 30px" : "");
+}
+
+/** 视口变化后按新的列数重建全部行(未跨桶不重排)。 */
+function syncActionSlots(force = false): void {
+  const slots = actionSlots();
+  if (!force && slots === actionSlotsCurrent) return;
+  actionSlotsCurrent = slots;
+  closeToolMenus();
+  for (const spec of toolSpecs) renderToolActions(spec);
+}
+
+/** 关闭所有「⋯」菜单(同一时刻只允许一个展开);焦点在菜单内时归还给触发按钮。 */
+function closeToolMenus(): void {
+  const open = document.querySelector<HTMLElement>(".tool-menu.open");
+  const active = document.activeElement as HTMLElement | null;
+  const restore = !!open && (!active || active === document.body || open.contains(active));
+  open?.classList.remove("open");
+  document.querySelectorAll('.btn-more[aria-expanded="true"]').forEach((b) => b.setAttribute("aria-expanded", "false"));
+  if (restore && open?.dataset.trigger) document.getElementById(open.dataset.trigger)?.focus();
+}
+
+/** 把「⋯」按钮与菜单绑定:fixed 定位在按钮下方,放不下时上翻,整体钳制在视口内。 */
+function bindToolMenu(button: El, menu: El): void {
+  menu.dataset.trigger = button.id;
+  button.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      if (!menu.classList.contains("open")) button.click();
+      menu.querySelector<HTMLElement>(".btn")?.focus();
+    }
+  });
+  menu.addEventListener("keydown", (ev) => {
+    const items = [...menu.querySelectorAll<HTMLElement>(".btn")];
+    if (items.length === 0) return;
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (ev.key === "ArrowDown") { ev.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    else if (ev.key === "Home") { ev.preventDefault(); items[0].focus(); }
+    else if (ev.key === "End") { ev.preventDefault(); items[items.length - 1].focus(); }
+    else if (ev.key === "Escape") { ev.preventDefault(); closeToolMenus(); }
+  });
+  button.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const willOpen = !menu.classList.contains("open");
+    closeToolMenus();
+    if (!willOpen) return;
+    menu.classList.add("open");
+    button.setAttribute("aria-expanded", "true");
+    const br = button.getBoundingClientRect();
+    const mr = menu.getBoundingClientRect();
+    let left = br.right - mr.width;
+    if (left + mr.width > window.innerWidth - 8) left = window.innerWidth - mr.width - 8;
+    let top = br.bottom + 4;
+    if (top + mr.height > window.innerHeight - 8) top = br.top - mr.height - 4;
+    menu.style.left = `${Math.max(8, left)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+    // 键盘打开(detail=0)时把焦点移进菜单;鼠标打开保持原焦点
+    if (ev.detail === 0) menu.querySelector<HTMLElement>(".btn")?.focus();
+  });
 }
 
 /** 检测单个 agent CLI 并更新徽标。 */
@@ -606,18 +1088,22 @@ async function detectOne(tool: string): Promise<void> {
   if (!info) return;
   const dot = document.getElementById(`agent-dot-${tool}`);
   if (!dot) return;
+  const btn = document.getElementById(`agent-btn-${tool}`);
   dot.classList.add("checking");
   dot.classList.remove("installed", "missing");
   dot.title = "检测安装中…";
+  btn?.setAttribute("aria-label", `${info.bin}:检测中`);
   try {
     const p = await flows.detectAgentCli(tool);
     dot.classList.remove("checking");
     if (p) {
       dot.classList.add("installed");
       dot.title = `已检测到 ${info.bin}: ${p}(点击重新检测)`;
+      btn?.setAttribute("aria-label", `${info.bin}:已安装(点击管理)`);
     } else {
       dot.classList.add("missing");
       dot.title = `未检测到 ${info.bin}(已检查 PATH 与常见安装目录;点击重新检测)${info.note ? `;${info.note}` : ""}`;
+      btn?.setAttribute("aria-label", `${info.bin}:未安装(点击安装)`);
     }
   } catch {
     dot.classList.remove("checking");
@@ -629,8 +1115,8 @@ async function detectOne(tool: string): Promise<void> {
 /** 启动后异步检测各 agent CLI 安装情况(不阻塞渲染,只更新工具卡片的安装徽标)。 */
 async function detectAgents(): Promise<void> {
   for (const tool of Object.keys(AGENT_CLIS)) {
-    const dot = document.getElementById(`agent-dot-${tool}`);
-    dot?.addEventListener("click", () => void onInstallIconClick(tool)); // 点击:升级/安装/重检
+    const btn = document.getElementById(`agent-btn-${tool}`);
+    btn?.addEventListener("click", () => void onInstallIconClick(tool)); // 点击:升级/安装/重检
     void detectOne(tool);
   }
   document.getElementById("agent-ext-pi")?.addEventListener("click", () => void onPiExtensionsClick()); // Pi 扩展角标:即点即更
@@ -871,53 +1357,31 @@ function syncOnboarding(): void {
       banner.style.display = "none";
     } else {
       const text = banner.querySelector(".guide-text") as El;
-      text.textContent = "开始使用:在「连接设置」填写 Base URL 与 API Key → 点「测试」拉取模型 → 点任意 Agent 的「配置」写入";
+      text.textContent = "开始使用:在「连接管理」填写 Base URL 与 API Key → 点「连接并保存」→ 点任意 Agent 的「配置」写入";
       banner.style.display = "flex";
     }
   }
   syncCardLock();
 }
 
-/** 检测单个 agent 的网关配置一致性并更新方形徽标(绿=一致,橙=不一致,灰=未配置)。 */
+/** 检测单个 agent 的配置一致性:状态详情在左侧卡片显示;这里只把「配置」按钮在待更新时高亮。 */
 async function detectAgentConfigOne(tool: string): Promise<void> {
-  const dot = document.getElementById(`agent-cfg-dot-${tool}`);
-  if (!dot) return;
   readFields();
-  dot.classList.add("checking");
-  dot.classList.remove("ok", "stale", "missing");
-  dot.title = "检测配置中…";
+  const cfgBtn = document.getElementById(`btn-${tool}-config`);
+  cfgBtn?.classList.remove("primary");
   try {
     const r = await flows.detectAgentConfig(tool, config);
-    dot.classList.remove("checking");
-    const actual = r.baseUrl ?? "(无)";
-    const expected = r.expectedBaseUrl ?? "(无)";
-    if (r.state === "ok") {
-      dot.classList.add("ok");
-      dot.title = `已配置且一致: baseUrl=${actual} / 期望 ${expected} / Key 一致(点击重新检测)`;
-    } else if (r.state === "stale") {
-      dot.classList.add("stale");
-      dot.title = `配置不一致: 实际 baseUrl=${actual} / 期望 ${expected} / Key ${r.keyMatches ? "一致" : "不一致"}(点击重新检测)`;
-    } else {
-      dot.classList.add("missing");
-      dot.title = r.expectedBaseUrl
-        ? `未检测到本 app 写入的 provider;期望 baseUrl=${expected}(点击重新检测)`
-        : "未保存网关配置,无法检测(点击重新检测)";
-    }
+    if (r.state === "stale") cfgBtn?.classList.add("primary");
   } catch {
-    dot.classList.remove("checking");
-    dot.classList.add("missing");
-    dot.title = "配置检测失败(点击重新检测)";
+    // 检测失败不改变按钮状态
   }
   syncOnboarding();
 }
 
-/** 启动后异步检测各 agent 的配置一致性(方形徽标)。桌面应用没有 CLI,但一样有配置徽标。 */
+/** 启动后异步检测各 agent 的配置一致性(结果只影响「配置」按钮高亮;详情见左侧卡片)。 */
 async function detectAgentConfigs(): Promise<void> {
-  for (const tool of [...Object.keys(AGENT_CLIS), ...DESKTOP_TOOLS]) {
-    const dot = document.getElementById(`agent-cfg-dot-${tool}`);
-    dot?.addEventListener("click", () => void detectAgentConfigOne(tool)); // 点击徽标强制重检
-    void detectAgentConfigOne(tool);
-  }
+  for (const tool of [...Object.keys(AGENT_CLIS), ...DESKTOP_TOOLS]) void detectAgentConfigOne(tool);
+  void pushDebugAgents();
 }
 
 /** 可在弹窗里“设为当前”的工具(有明确 active 选择器)。 */
@@ -1009,15 +1473,12 @@ function openInventoryModal(): void {
     });
     row.append(cb, h("span", { class: "inventory-entry-name" }, [e.name]));
     row.append(h("span", { class: "inventory-entry-url" }, [e.baseUrl ?? "(未读到 baseUrl)"]));
-    row.append(
-      inventoryBadge(
-        e.apiKey === null ? "Key 未读到" : e.matchesCurrent ? "Key 一致" : "Key 不一致",
-        e.apiKey === null || !e.matchesCurrent ? "key" : "muted",
-      ),
-    );
+    // 徽标只保留能改变判断的:一致/同凭据由「当前使用」「本 app 名称」隐含,不再重复
+    if (e.apiKey === null) row.append(inventoryBadge("Key 未读到", "key"));
+    else if (!e.matchesCurrent) row.append(inventoryBadge("Key 不一致", "key"));
     if (e.active) row.append(inventoryBadge("当前使用", "active"));
     if (e.appName) row.append(inventoryBadge("本 app 名称", "app"));
-    if (e.matchesCurrent) row.append(inventoryBadge("同凭据", "dup"));
+    else if (e.matchesCurrent) row.append(inventoryBadge("同凭据", "dup"));
     if (e.refs !== null && e.refs > 0) row.append(inventoryBadge(`引用 ${e.refs}`, "warn"));
     if (e.modelCount !== null) row.append(inventoryBadge(`模型 ${e.modelCount}`, "muted"));
     if (!e.removable && e.reason) row.append(h("span", { class: "inventory-note" }, [e.reason]));
@@ -1054,12 +1515,15 @@ function openInventoryModal(): void {
       );
       const app = inv.entries.find((e) => e.appName);
       const appLabel = inv.tool === "workbuddy" || inv.tool === "codebuddy" ? config.displayName || config.provider : config.provider;
-      card.append(
-        h("div", { class: "inventory-line" }, [
-          `本 app 名称: ${appLabel}${app ? "（已写入）" : "（未写入）"}`,
-          ...(inv.expectedBaseUrl ? [` · 期望 baseUrl: ${inv.expectedBaseUrl}`] : []),
-        ]),
-      );
+      // 已写入时下方的条目徽标已标明「本 app 名称」,不再单独占一行;Claude 只有一组 env,没有 provider 名可比
+      if (!app && inv.tool !== "claude") {
+        card.append(
+          h("div", { class: "inventory-line" }, [
+            `本 app 名称: ${appLabel}（未写入）`,
+            ...(inv.expectedBaseUrl ? [` · 期望 baseUrl: ${inv.expectedBaseUrl}`] : []),
+          ]),
+        );
+      }
       if (inv.entries.length > 0) {
         const same = inv.entries.filter((e) => e.matchesCurrent);
         if (same.length > 1) card.append(h("div", { class: "inventory-line inventory-warn" }, [`⚠ ${same.length} 个同凭据 provider`]));
@@ -1127,48 +1591,96 @@ function openInventoryModal(): void {
 // 交互
 // ---------------------------------------------------------------------------
 
+/** 表单当前编辑的连接 id;空则回到激活连接。 */
+let editingProfileId = "";
+
+function profileHost(url: string): string {
+  return url.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+}
+
+function editingProfile(): appcfg.GatewayProfile | undefined {
+  return config.profiles.find((p) => p.id === editingProfileId) ?? appcfg.activeProfile(config);
+}
+
+/** 读表单 → 写进「正在编辑」的 profile;若它正是当前连接,同步顶层视图。 */
 function readFields(): void {
-  config.provider = ($("input-provider") as HTMLInputElement).value.trim() || "axon";
-  config.displayName = ($("input-display") as HTMLInputElement).value.trim() || config.provider;
-  config.baseUrl = ($("input-base") as HTMLInputElement).value.trim();
-  config.apiKey = ($("input-key") as HTMLInputElement).value.trim();
-  config.anthropicBaseUrl = ($("input-anthropic") as HTMLInputElement).value.trim();
+  const provider = ($("input-provider") as HTMLInputElement).value.trim() || "axon";
+  const displayName = ($("input-display") as HTMLInputElement).value.trim() || provider;
+  const baseUrl = ($("input-base") as HTMLInputElement).value.trim();
+  const apiKey = ($("input-key") as HTMLInputElement).value.trim();
+  const anthropicBaseUrl = ($("input-anthropic") as HTMLInputElement).value.trim();
+  const p = editingProfile();
+  if (p) {
+    p.provider = provider;
+    p.displayName = displayName;
+    p.baseUrl = baseUrl;
+    p.apiKey = apiKey;
+    p.anthropicBaseUrl = anthropicBaseUrl;
+    editingProfileId = p.id;
+  }
+  if (!p || p.id === config.activeProfileId) {
+    config.provider = provider;
+    config.displayName = displayName;
+    config.baseUrl = baseUrl;
+    config.apiKey = apiKey;
+    config.anthropicBaseUrl = anthropicBaseUrl;
+  }
   config.excludeDoubao = ($("chk-exclude-doubao") as HTMLInputElement).checked;
 }
 
-/** 把配置填进表单(启动加载与「删除配置」重置共用)。 */
-function fillForm(cfg: bridge.AppConfig): void {
-  ($("input-provider") as HTMLInputElement).value = cfg.provider;
-  ($("input-display") as HTMLInputElement).value = cfg.displayName;
-  ($("input-base") as HTMLInputElement).value = cfg.baseUrl;
-  ($("input-key") as HTMLInputElement).value = cfg.apiKey;
-  ($("input-anthropic") as HTMLInputElement).value = cfg.anthropicBaseUrl;
-  ($("chk-exclude-doubao") as HTMLInputElement).checked = cfg.excludeDoubao;
-  syncCodexAccountToggle();
+/** 必填校验:一套能用的连接至少要有 Provider 名、Base URL、API Key。
+ *  配置名可留空,保存时回落为 Provider 名(见 readFormInto)。 */
+type FormError = { id: string; label: string };
+
+function validateForm(): FormError[] {
+  const provider = ($("input-provider") as HTMLInputElement).value.trim();
+  const base = ($("input-base") as HTMLInputElement).value.trim();
+  const key = ($("input-key") as HTMLInputElement).value.trim();
+  const errs: FormError[] = [];
+  if (!provider) errs.push({ id: "input-provider", label: "Provider 名" });
+  if (!base) errs.push({ id: "input-base", label: "Base URL" });
+  else if (!/^https?:\/\/[^\s]+$/i.test(base)) errs.push({ id: "input-base", label: "Base URL 格式(http:// 或 https://)" });
+  if (!key) errs.push({ id: "input-key", label: "API Key" });
+  return errs;
 }
 
-/** 表单恢复刚安装时的初始状态(含 API Key 眼睛与模型列表)。 */
-function resetForm(): void {
-  config = appcfg.cloneConfig(bridge.DEFAULT_CONFIG);
-  fillForm(config);
-  const keyInput = $("input-key") as HTMLInputElement;
-  keyInput.type = "password";
-  const eye = keyInput.closest(".input-wrap")?.querySelector(".input-eye");
-  if (eye) {
-    eye.replaceChildren(icon("eye"));
-    eye.setAttribute("title", "显示 API Key");
-    eye.classList.remove("active");
+function clearFormErrors(): void {
+  document.querySelectorAll(".conn-panel .input.invalid").forEach((el) => {
+    el.classList.remove("invalid");
+    el.removeAttribute("aria-invalid");
+  });
+}
+
+/** 标红缺失字段、聚焦第一个,并说明缺什么(不写盘)。 */
+function showFormErrors(errs: FormError[]): void {
+  clearFormErrors();
+  for (const e of errs) {
+    const el = document.getElementById(e.id);
+    if (!el) continue;
+    el.classList.add("invalid");
+    el.setAttribute("aria-invalid", "true");
   }
-  setConnStatus("idle");
-  setModelRows([]);
-  gatewayConnected = false;
-  syncCardLock();
+  document.getElementById(errs[0]?.id ?? "")?.focus();
+  notify(`请先补全必填项:${errs.map((e) => e.label).join("、")}`, "error");
+}
+
+function fillFormFromProfile(p: appcfg.GatewayProfile): void {
+  ($("input-provider") as HTMLInputElement).value = p.provider;
+  ($("input-display") as HTMLInputElement).value = p.displayName;
+  ($("input-base") as HTMLInputElement).value = p.baseUrl;
+  ($("input-key") as HTMLInputElement).value = p.apiKey;
+  ($("input-anthropic") as HTMLInputElement).value = p.anthropicBaseUrl;
+  ($("chk-exclude-doubao") as HTMLInputElement).checked = config.excludeDoubao;
   syncCodexAccountToggle();
 }
 
-// ---------------------------------------------------------------------------
-// 网关配置落盘 / 模型拉取
-// ---------------------------------------------------------------------------
+/** 把激活连接填进表单(启动加载共用)。 */
+function fillForm(cfg: bridge.AppConfig): void {
+  clearAgentFocus(); // 连接切换/恢复后左侧回到全量模型列表
+  editingProfileId = cfg.activeProfileId;
+  const p = appcfg.activeProfile(cfg);
+  if (p) fillFormFromProfile(p);
+}
 
 /** 保存配置;provider 名顺带记进 knownProviders(改名后仍能认出并清理自家残留)。 */
 async function persistConfig(): Promise<string> {
@@ -1197,36 +1709,363 @@ function readModelIds(): string[] {
   return modelRows.map((r) => r.id);
 }
 
-/** 渲染侧边模型列表。 */
+/** 各 Agent 的配置状态原始输出(左侧状态区与状态弹窗同源)。 */
+function agentStatusLoader(tool: string): () => Promise<string[]> {
+  switch (tool) {
+    case "claude": return () => flows.claudeStatus();
+    case "codex": return () => flows.codexStatus();
+    case "reasonix": return () => flows.reasonixStatus(config);
+    case "dsh": return () => flows.dshStatus(config);
+    case "grok": return () => flows.grokStatus(config);
+    case "workbuddy": return () => flows.buddyStatus("workbuddy", config);
+    case "codebuddy": return () => flows.buddyStatus("codebuddy", config);
+    case "hermes": return () => flows.hermesStatus(config);
+    case "pi": return () => flows.piStatus(config);
+    case "omp": return () => flows.ompStatus(config);
+    case "opencode": return () => flows.opencodeStatus(config);
+    default: return async () => [`${tool}: 暂无状态检测`];
+  }
+}
+
+/** 点击 Agent 行:左侧顶部显示该 Agent 的配置状态,下方列出并可增删改其已配置模型。 */
+async function focusAgent(tool: string, name: string, force = false): Promise<void> {
+  if (!force && focusedAgent?.tool === tool) return;
+  readFields(); // 状态/端点比对用当前表单的连接信息
+  focusedAgent = { tool, name };
+  focusedModels = [];
+  focusedDraft = [];
+  focusedSource = "";
+  focusedEditable = false;
+  focusedReason = "";
+  focusedLoading = true;
+  focusedSaving = false;
+  focusedStatusLines = null;
+  focusedStatusCheck = null;
+  focusedStatusLoading = true;
+  focusedStatusError = "";
+  focusedEditing = null;
+  const token = ++focusToken;
+  syncAgentSelection();
+  renderModelsList();
+
+  const [modelsRes, statusRes, checkRes] = await Promise.allSettled([
+    flows.agentModels(tool, config),
+    agentStatusLoader(tool)(),
+    flows.detectAgentConfig(tool, config),
+  ]);
+  if (token !== focusToken) return;
+  focusedLoading = false;
+  focusedStatusLoading = false;
+  if (modelsRes.status === "fulfilled") {
+    focusedModels = modelsRes.value.ids;
+    focusedDraft = modelsRes.value.ids.map((m) => m.id);
+    focusedSource = modelsRes.value.source;
+    focusedEditable = modelsRes.value.editable;
+    focusedReason = modelsRes.value.reason ?? "";
+  }
+  if (statusRes.status === "fulfilled") focusedStatusLines = statusRes.value;
+  else focusedStatusError = String(statusRes.reason);
+  if (checkRes.status === "fulfilled") focusedStatusCheck = checkRes.value;
+  renderModelsList();
+}
+
+/** 只重读配置状态(不动草稿)。 */
+async function reloadFocusStatus(): Promise<void> {
+  const f = focusedAgent;
+  if (!f) return;
+  const token = focusToken;
+  focusedStatusLoading = true;
+  focusedStatusError = "";
+  renderModelsList();
+  const [statusRes, checkRes] = await Promise.allSettled([agentStatusLoader(f.tool)(), flows.detectAgentConfig(f.tool, config)]);
+  if (token !== focusToken || focusedAgent?.tool !== f.tool) return;
+  focusedStatusLoading = false;
+  if (statusRes.status === "fulfilled") focusedStatusLines = statusRes.value;
+  else focusedStatusError = String(statusRes.reason);
+  if (checkRes.status === "fulfilled") focusedStatusCheck = checkRes.value;
+  renderModelsList();
+}
+
+/** 还原为全量模型列表(点空白处 / 重新拉取 / 切换连接时调用)。 */
+function clearAgentFocus(): void {
+  if (!focusedAgent) return;
+  focusToken++;
+  focusedAgent = null;
+  focusedModels = [];
+  focusedDraft = [];
+  focusedSource = "";
+  focusedEditable = false;
+  focusedReason = "";
+  focusedLoading = false;
+  focusedSaving = false;
+  focusedStatusLines = null;
+  focusedStatusCheck = null;
+  focusedStatusLoading = false;
+  focusedStatusError = "";
+  focusedEditing = null;
+  syncAgentSelection();
+  renderModelsList();
+}
+
+function syncAgentSelection(): void {
+  document.querySelectorAll<HTMLElement>(".tool").forEach((el) => {
+    el.classList.toggle("selected", focusedAgent !== null && el.id === `tool-${focusedAgent.tool}`);
+  });
+}
+
+function focusedDirty(): boolean {
+  if (focusedDraft.length !== focusedModels.length) return true;
+  return focusedDraft.some((id, i) => id !== focusedModels[i].id);
+}
+
+/** 状态区:结论 + 关键端点(详细字段折叠);状态区独立滚动,不推走下面的模型工具条。 */
+function agentPanelEl(focused: FocusedAgent): El {
+  const panel = h("div", { class: "agent-panel-inner" }, []);
+  const status = h("div", { class: "agent-status" }, []);
+  const refresh = h("button", { class: "btn btn-tool agent-panel-refresh", type: "button", title: "重新检测配置状态" }, ["刷新"]);
+  refresh.addEventListener("click", () => void reloadFocusStatus());
+  status.append(h("div", { class: "agent-panel-head" }, [h("span", { class: "agent-panel-title" }, ["配置状态"]), refresh]));
+  if (focusedStatusLoading) {
+    status.append(h("div", { class: "log-empty" }, ["读取配置状态…"]));
+  } else if (focusedStatusError) {
+    status.append(h("div", { class: "log-empty" }, [`读取失败: ${focusedStatusError}`]));
+  } else {
+    if (focusedStatusCheck) status.append(statusSummary(focused.tool, focusedStatusCheck));
+    if (focusedStatusLines) {
+      status.append(
+        h("details", { class: "agent-status-detail" }, [h("summary", {}, ["详细状态"]), statusRowsEl(parseStatusLines(focusedStatusLines))]),
+      );
+    }
+  }
+  panel.append(status);
+  panel.append(h("div", { class: "agent-divider" }));
+
+  const dirty = focusedDirty();
+  const head = h("div", { class: "agent-models-head" }, [
+    h("div", { class: "agent-models-title" }, [h("span", {}, ["已配置模型"]), h("span", { class: "hint" }, [`${focusedDraft.length} 个`])]),
+  ]);
+  if (focusedEditable) {
+    const input = h("input", { class: "input model-add-input", type: "text", placeholder: "输入模型 id,回车添加" });
+    input.setAttribute("aria-label", "添加模型");
+    const commitAdd = (): void => {
+      const id = input.value.trim();
+      if (!id) return;
+      if (focusedDraft.includes(id)) {
+        notify(`模型 ${id} 已在列表中`, "error");
+        return;
+      }
+      focusedDraft = [...focusedDraft, id];
+      focusedEditing = null;
+      renderModelsList();
+      document.querySelector<HTMLInputElement>(".model-add-input")?.focus();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitAdd();
+      }
+    });
+    const add = h("button", { class: "btn btn-tool", type: "button", title: "加入草稿(点「保存」后写入配置)" }, ["添加"]);
+    add.addEventListener("click", commitAdd);
+    const reset = h("button", { class: "btn btn-tool", type: "button", title: "放弃未保存的修改" }, ["撤销"]);
+    reset.disabled = !dirty;
+    reset.addEventListener("click", () => {
+      focusedDraft = focusedModels.map((m) => m.id);
+      focusedEditing = null;
+      renderModelsList();
+    });
+    const save = h("button", { class: "btn btn-tool primary", type: "button", title: "把草稿写入该 Agent 的配置(仅模型条目)" }, [focusedSaving ? "保存中…" : "保存"]);
+    save.disabled = !dirty || focusedSaving;
+    save.addEventListener("click", () => void saveFocusedModels());
+    head.append(h("div", { class: "agent-models-tools" }, [input, add, reset, save]));
+  } else {
+    head.append(h("div", { class: "agent-locked-note" }, [focusedReason || "该 Agent 的模型不支持在此编辑"]));
+  }
+  panel.append(head);
+  return panel;
+}
+
+/** Agent 视角的模型行:草稿可编辑(本地),保存时才写盘。 */
+function renderFocusedRows(list: El, focused: FocusedAgent): void {
+  if (focusedLoading) {
+    list.append(h("div", { class: "log-empty" }, ["读取该 Agent 的模型配置…"]));
+    return;
+  }
+  if (focusedDraft.length === 0) {
+    list.append(
+      h("div", { class: "log-empty" }, [
+        focusedEditable ? "还没有写入模型:在上方输入 id 添加,然后点「保存」" : focusedReason || `${focused.name} 还没有写入模型(先点「配置」)`,
+      ]),
+    );
+    return;
+  }
+  focusedDraft.forEach((id, index) => {
+    if (focusedEditing?.index === index) {
+      const input = h("input", { class: "input model-row-input", type: "text" });
+      input.value = focusedEditing.value;
+      input.setAttribute("aria-label", "编辑模型 id");
+      input.addEventListener("input", () => {
+        if (focusedEditing?.index === index) focusedEditing.value = input.value;
+      });
+      const ok = h("button", { class: "btn btn-tool", type: "button", title: "应用修改(仍在草稿中)" }, ["确定"]);
+      const cancel = h("button", { class: "btn btn-tool", type: "button" }, ["取消"]);
+      const commit = (): void => commitFocusedEdit(index, input.value);
+      ok.addEventListener("click", commit);
+      cancel.addEventListener("click", () => {
+        focusedEditing = null;
+        renderModelsList();
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          focusedEditing = null;
+          renderModelsList();
+        }
+      });
+      list.append(h("div", { class: "model-row model-row-editing" }, [input, ok, cancel]));
+      input.focus();
+      input.select();
+      return;
+    }
+    const note = focusedModels.find((m) => m.id === id)?.note;
+    const row = h("div", { class: "model-row" }, [
+      h("span", { class: "model-row-id" }, [id]),
+      ...(note ? [h("span", { class: "model-row-note" }, [note])] : []),
+    ]);
+    if (focusedEditable) {
+      const edit = h("button", { class: "model-row-act", type: "button", title: "编辑模型 id" }, ["✎"]);
+      const del = h("button", { class: "model-row-act model-row-del", type: "button", title: "从列表移除" }, ["×"]);
+      edit.addEventListener("click", () => {
+        focusedEditing = { index, value: id };
+        renderModelsList();
+      });
+      del.addEventListener("click", () => void removeFocusedModel(index));
+      row.append(edit, del);
+    }
+    list.append(row);
+  });
+}
+
+/** 编辑模型 id(改的是草稿)。 */
+function commitFocusedEdit(index: number, raw: string): void {
+  const id = raw.trim();
+  if (!id) {
+    notify("模型 id 不能为空", "error");
+    return;
+  }
+  if (focusedDraft.some((x, i) => i !== index && x === id)) {
+    notify(`模型 ${id} 已在列表中`, "error");
+    return;
+  }
+  focusedDraft = focusedDraft.map((x, i) => (i === index ? id : x));
+  focusedEditing = null;
+  renderModelsList();
+}
+
+/** 从草稿移除一个模型(先二次确认;仍不写盘)。 */
+async function removeFocusedModel(index: number): Promise<void> {
+  const id = focusedDraft[index];
+  const f = focusedAgent;
+  if (!id || !f) return;
+  const ok = await confirmDialogAsync(
+    `从 ${f.name} 的模型列表中移除「${id}」?\n\n这一步只改草稿;点「保存」并再次确认后才会写入配置。`,
+    "移除",
+    "取消",
+    "btn-danger",
+  );
+  if (!ok) return;
+  focusedDraft = focusedDraft.filter((_, i) => i !== index);
+  focusedEditing = null;
+  renderModelsList();
+}
+
+/** 保存草稿:先算变更,二次确认后只写模型条目。 */
+async function saveFocusedModels(): Promise<void> {
+  const f = focusedAgent;
+  if (!f || focusedSaving) return;
+  const ids = focusedDraft.map((x) => x.trim()).filter(Boolean);
+  if (ids.length === 0) {
+    notify("模型列表不能为空:至少保留一个模型", "error");
+    return;
+  }
+  focusedSaving = true;
+  renderModelsList();
+  try {
+    const p = await flows.planRefreshOne(f.tool, config, ids);
+    if (p.skip || p.changes.length === 0) {
+      notify(`${f.name}: ${p.skip ?? "模型列表没有变化"}`, "info");
+      return;
+    }
+    const ok = await confirmDialogAsync(
+      `保存 ${f.name} 的模型列表(${ids.length} 个)?\n${p.changes.join("\n")}\n\n` +
+        `只更新模型条目,不改 base_url / 密钥 / 默认模型;文件被外部改动过时自动备份(.bak-*).`,
+      "保存",
+      "取消",
+    );
+    if (!ok) return;
+    log(await flows.applyRefreshPlans([p]));
+    void detectAgentConfigOne(f.tool);
+    await focusAgent(f.tool, f.name, true);
+  } catch (e) {
+    notify(`保存失败: ${e}`, "error");
+  } finally {
+    focusedSaving = false;
+    renderModelsList();
+  }
+}
+
+/** 渲染侧边模型列表:默认全量网关模型;选中 Agent 时顶部显示配置状态,下方显示其模型。 */
 function renderModelsList(): void {
   const list = document.getElementById("models-list");
   if (!list) return;
-  list.replaceChildren();
-  if (modelRows.length === 0) {
-    list.append(h("div", { class: "log-empty" }, ["填写网关后点 ↻ 拉取模型列表"]));
+  const focused = focusedAgent;
+  const panel = document.getElementById("agent-panel");
+  if (panel) {
+    panel.hidden = focused === null;
+    panel.replaceChildren(...(focused ? [agentPanelEl(focused)] : []));
   }
-  for (const r of modelRows) {
-    const row = h("div", { class: "model-row" }, [
-      h("span", { class: "model-row-id" }, [r.id]),
-      // 未命中元数据表(规格为推断值)的模型标 "new"
-      ...(isKnownModel(r.id) ? [] : [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])]),
-      // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
-      ...(gatewayThinkingDisabled(r.id)
-        ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
-        : []),
-      r.ownedBy ? h("span", { class: "model-row-owner" }, [r.ownedBy]) : h("span", { class: "model-row-owner" }, ["—"]),
-      h("button", { class: "model-row-del", type: "button", title: "移除" }, ["×"]),
-    ]);
-    (row.querySelector(".model-row-del") as El).addEventListener("click", () => {
-      modelRows = modelRows.filter((m) => m.id !== r.id);
-      renderModelsList();
-      const c = document.getElementById("model-count");
-      if (c) c.textContent = `${modelRows.length} 个模型`;
-    });
-    list.append(row);
+  list.replaceChildren();
+  if (focused) {
+    renderFocusedRows(list, focused);
+  } else {
+    const rows = modelRows;
+    if (rows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
+    // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
+    const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
+    for (const r of rows) {
+      const row = h("div", { class: "model-row" }, [
+        h("span", { class: "model-row-id" }, [r.id]),
+        // 未命中元数据表(规格为推断值)的模型标 "new"
+        ...(!isKnownModel(r.id) ? [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])] : []),
+        // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
+        ...(gatewayThinkingDisabled(r.id)
+          ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
+          : []),
+        ...(showOwner
+          ? [r.ownedBy ? h("span", { class: "model-row-owner" }, [r.ownedBy]) : h("span", { class: "model-row-owner" }, ["—"])]
+          : []),
+        h("button", { class: "model-row-del", type: "button", title: "移除" }, ["×"]),
+      ]);
+      (row.querySelector(".model-row-del") as El | null)?.addEventListener("click", () => {
+        modelRows = modelRows.filter((m) => m.id !== r.id);
+        renderModelsList();
+      });
+      list.append(row);
+    }
   }
   const c = document.getElementById("model-count");
-  if (c) c.textContent = `${modelRows.length} 个模型`;
+  if (c) c.textContent = focusedLoading ? "读取中…" : `${focused ? focusedDraft.length : modelRows.length} 个模型`;
+  // 标题直接体现当前聚焦的 Agent(不再单独放 badge);网关侧的 Doubao 过滤在 Agent 视角不适用
+  const title = document.getElementById("models-title-text");
+  if (title) {
+    title.textContent = focused ? `模型列表 · ${focused.name}` : "模型列表";
+    title.title = focused && focusedSource ? `来源: ${focusedSource}` : "";
+  }
+  const doubao = document.getElementById("doubao-filter-row");
+  if (doubao) doubao.hidden = focused !== null;
 }
 
 /** 设置模型列表(替换式),并渲染。 */
@@ -1262,6 +2101,8 @@ async function fetchAndRenderModels(): Promise<void> {
     setConnStatus("error", `连接失败: ${e}`);
     gatewayConnected = false;
     syncCardLock(); // 连接失败:重新锁定
+    // 鉴权失败是最常见的「配置失效」:直接把连接管理弹出来,而不是只留一行红字
+    if (/\b(401|403)\b|unauthorized|invalid api key/i.test(String(e)) && !profileOverlay) openProfileModal();
     throw e;
   }
 }
@@ -1540,9 +2381,11 @@ function openClaudeConfigModal(): void {
       const sel = customSelect(ids, pickDefault(r.key), updatePreview);
       selects[r.key] = sel;
       updatePreview(sel.value());
-      const tip = h("span", { class: "claude-tip" }, ["?"]);
+      const tip = h("button", { class: "claude-tip", type: "button", "aria-label": r.desc, title: r.desc }, ["?"]);
       tip.addEventListener("mouseenter", () => showTip(tip, r.desc));
       tip.addEventListener("mouseleave", hideTip);
+      tip.addEventListener("focus", () => showTip(tip, r.desc));
+      tip.addEventListener("blur", hideTip);
       list.append(h("div", { class: "claude-role-row" }, [
         h("span", { class: "claude-role-label" }, [r.env, tip]),
         sel.el,
@@ -1607,7 +2450,7 @@ function openRestoreModal(tool: string): void {
     }
 
     const overlay = h("div", { class: "modal-overlay" }, []);
-    const modal = h("div", { class: "modal" }, [
+    const modal = h("div", { class: "modal restore-modal" }, [
       h("h3", {}, [`还原 - ${toolName}`]),
       h("div", { class: "modal-sub" }, [`共 ${rows.length} 个备份。点击条目查看/编辑配置;「应用」还原到当前配置、「改名」重命名、「删除」删除`]),
     ]);
@@ -1643,7 +2486,7 @@ function openRestoreModal(tool: string): void {
       for (const b of rows) {
         const main = h("button", { class: "modal-row-main", type: "button" }, [
           h("span", { class: "modal-label" }, [b.label]),
-          h("span", { class: "modal-name" }, [b.name]),
+          h("span", { class: "modal-name", title: b.name }, [b.name]),
           h("span", { class: "modal-meta" }, [`${b.time} · ${b.size}`]),
         ]);
         main.addEventListener("click", () => openBackupEditor(b, () => void refresh()));
@@ -1817,9 +2660,17 @@ async function run(label: string, fn: () => Promise<void>): Promise<void> {
 
 let FOOTER_MIN = 128; // 兜底默认值;启动时按日志区实际行高重算
 
+/** 右列可用高度(终端输出与工具卡片共享;窗口未完成布局时退回窗口高度估算)。 */
+function rightColumnHeight(): number {
+  const col = $("footer").closest(".col-right") as HTMLElement | null;
+  const h = col?.clientHeight ?? 0;
+  return h > 0 ? h : window.innerHeight - 120;
+}
+
 function setFooterHeight(h: number): void {
   const footer = $("footer");
-  const max = Math.max(FOOTER_MIN, window.innerHeight - 120); // 预留 header 与主区域
+  // 上限:右列高度减去工具卡片的最小可视高度与列间距,避免把工具卡片压没
+  const max = Math.max(FOOTER_MIN, rightColumnHeight() - 220 - 16);
   footer.style.height = `${Math.min(Math.max(h, FOOTER_MIN), max)}px`;
   syncExpandBtn();
 }
@@ -1845,7 +2696,538 @@ function initFooterMin(): void {
   setFooterHeight(FOOTER_MIN);
 }
 
+// ---------------------------------------------------------------------------
+// 连接管理:多 profile 列表 + 详情表单(表单节点在 hidden host 与弹层之间移动)
+// ---------------------------------------------------------------------------
+
+let profileOverlay: El | null = null;
+
+function renderProfileList(): void {
+  const list = document.getElementById("profile-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const p of config.profiles) {
+    const isActive = p.id === config.activeProfileId;
+    const row = h("button", {
+      class: `profile-row${p.id === editingProfileId ? " selected" : ""}${isActive ? " active" : ""}`,
+      type: "button",
+    }, [
+      h("span", { class: `profile-dot${isActive ? " on" : ""}` }, []),
+      h("span", { class: "profile-name" }, [p.displayName || p.provider || "未命名"]),
+      h("span", { class: "profile-host" }, [p.baseUrl ? profileHost(p.baseUrl) : "未配置地址"]),
+      ...(isActive ? [h("span", { class: "profile-badge" }, ["当前"])] : []),
+      h("span", { class: "profile-chevron" }, [p.id === editingProfileId ? "▾" : "▸"]),
+    ]);
+    row.addEventListener("click", () => {
+      readFields(); // 切走前把当前表单写回上一套,避免未保存的编辑丢失
+      editingProfileId = p.id;
+      fillFormFromProfile(config.profiles.find((x) => x.id === p.id) ?? p);
+      renderProfileList();
+    });
+    list.append(row);
+  }
+  const title = document.getElementById("profile-detail-title");
+  const cur = editingProfile();
+  if (title) title.textContent = cur ? `${cur.displayName || cur.provider} · 详情` : "详情";
+  // 正在编辑的就是当前连接时,「设为当前」没有意义
+  const setBtn = document.getElementById("btn-set-active") as HTMLElement | null;
+  if (setBtn) setBtn.hidden = !!cur && cur.id === config.activeProfileId;
+}
+
+/** 打开连接管理;表单节点从 hidden host 移入弹层(关闭时移回)。 */
+function openProfileModal(): void {
+  if (profileOverlay) {
+    renderProfileList();
+    return;
+  }
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const modal = h("div", { class: "modal profile-modal" }, [
+    h("h3", {}, ["连接管理"]),
+    h("div", { class: "modal-sub" }, ["每个 Agent 的「配置 / 同步」都写入当前连接;切换连接后需要重新配置对应 Agent"]),
+    h("div", { id: "profile-list", class: "profile-list" }, []),
+    h("div", { class: "profile-detail" }, [h("div", { id: "profile-detail-title", class: "profile-detail-title" }, [])]),
+    h("div", { class: "modal-footer" }, [
+      h("button", { id: "btn-profile-new", class: "btn btn-ghost", type: "button" }, ["新建配置"]),
+      h("button", { id: "btn-profile-close", class: "btn btn-ghost", type: "button" }, ["关闭"]),
+    ]),
+  ]);
+  overlay.append(modal);
+  document.body.append(overlay);
+  (modal.querySelector(".profile-detail") as El).append($("conn-panel"));
+  $("conn-panel").hidden = false;
+  profileOverlay = overlay;
+  overlayDismissers.set(overlay, closeProfileModal);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) closeProfileModal();
+  });
+  $("btn-profile-close").addEventListener("click", closeProfileModal);
+  $("btn-profile-new").addEventListener("click", () => {
+    readFields();
+    const p = appcfg.blankProfile(`配置 ${config.profiles.length + 1}`);
+    config.profiles.push(p);
+    editingProfileId = p.id;
+    fillFormFromProfile(p);
+    renderProfileList();
+  });
+  const p = editingProfile();
+  if (p) fillFormFromProfile(p);
+  renderProfileList();
+}
+
+function closeProfileModal(): void {
+  if (!profileOverlay) return;
+  // 关闭时把表单写回内存;只有必填项齐全才落盘(缺项的半成品留在本次会话里,不写 config.json)
+  readFields();
+  if (validateForm().length === 0) {
+    void persistConfig();
+  } else {
+    notify("当前配置未填完整,未保存(补齐后可点「保存」)", "info");
+  }
+  editingProfileId = config.activeProfileId;
+  fillForm(config);
+  renderGatewayChip();
+  $("conn-host").appendChild($("conn-panel"));
+  $("conn-panel").hidden = true;
+  profileOverlay.remove();
+  profileOverlay = null;
+}
+
+/** 按当前配置拉起(或重启)Codex 转换代理;profile 切换后必须重跑。 */
+async function ensureCodexProxy(): Promise<boolean> {
+  // 官方账号模式不使用本 app 的网关,转换代理必须停用
+  if (config.codexAccount === "official") return false;
+  if (!(config.codexProxy?.enabled ?? true) || !config.baseUrl) return false;
+  try {
+    const codexHome = await bridge.codexHome();
+    const st = await bridge.proxyStart(
+      config.codexProxy?.port ?? 17321,
+      config.baseUrl,
+      CODX_PROXY_CONVERT_PATTERN,
+      await bridge.joinPath(codexHome, "models.json"),
+    );
+    if (st.hijackWarning) console.warn("[codex-proxy]", st.hijackWarning);
+    return true;
+  } catch {
+    // 启动失败不阻塞 UI;是否成功由返回值告知调用方
+    return false;
+  }
+}
+
+/** 把正在编辑的连接设为当前;test=true 时重新拉取模型列表。 */
+async function activateEditingProfile(opts: { test: boolean }): Promise<boolean> {
+  readFields();
+  const errs = validateForm();
+  if (errs.length > 0) {
+    showFormErrors(errs);
+    return false;
+  }
+  config = appcfg.applyProfile(config, editingProfileId);
+  editingProfileId = config.activeProfileId;
+  await persistConfig();
+  if (opts.test) await fetchAndRenderModels();
+  await persistConfig();
+  fillForm(config);
+  renderGatewayChip();
+  renderProfileList();
+  syncOnboarding();
+  syncProxyEndpointHint();
+  void detectAgentConfigs();
+  void ensureCodexProxy();
+  void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Agent 配置状态弹窗:把原始状态行翻译成「结论 + 字段」,原始输出折叠在底部
+// ---------------------------------------------------------------------------
+
+const STATUS_LABELS: Record<string, string> = {
+  "Codex home": "配置目录",
+  "Reasonix home": "配置目录",
+  "dsh home": "配置目录",
+  "Grok home": "配置目录",
+  "Hermes home": "配置目录",
+  "Pi 配置": "配置目录",
+  "omp 配置目录": "配置目录",
+  "OpenCode 配置目录": "配置目录",
+  "Claude 配置": "配置文件",
+  "config.toml": "主配置",
+  "config.yaml": "主配置",
+  "settings.yaml": "主配置",
+  "settings.json": "主配置",
+  "models.json": "模型文件",
+  "models.yml": "模型文件",
+  "auth.json": "登录凭据",
+  ".credentials.yaml": "凭据文件",
+  "ANTHROPIC_BASE_URL": "接口地址",
+  "ANTHROPIC_AUTH_TOKEN": "鉴权 Token",
+  "ANTHROPIC_MODEL": "主模型",
+  "model_provider": "模型提供方",
+  "model": "默认模型",
+  "model_catalog_json": "模型目录",
+  "provider 段": "Provider 配置",
+  "转换代理": "Codex 转换代理",
+  "baseURL": "接口地址",
+  "base_url": "接口地址",
+  "api_key": "API Key",
+  "api_key_env": "API Key 环境变量",
+  "默认模型": "默认模型",
+  "传输": "传输协议",
+  "model.provider": "默认 Provider",
+  "model.default": "默认模型",
+  "model.base_url": "模型端点",
+  "defaultProvider": "默认 Provider",
+  "defaultModel": "默认模型",
+  "modelRoles.default": "默认模型角色",
+};
+
+function statusLabel(key: string): string {
+  if (/^(?:\S+ )?CLI$/.test(key)) return "命令行工具";
+  if (STATUS_LABELS[key]) return STATUS_LABELS[key];
+  const provider = /^provider (.+)$/.exec(key);
+  if (provider) return `Provider「${provider[1]}」`;
+  return key;
+}
+
+const STATUS_OK = ["已配置", "已设置", "已写入", "已接入", "运行中", "存在", "是"];
+const STATUS_WARN = ["未检测到", "未配置", "未设置", "未写入", "未运行", "未找到", "未在", "不存在", "缺失", "否"];
+
+/** 状态行里属于开发者细节的措辞转成用户能读的说法。 */
+function friendlyStatusValue(key: string, value: string): string {
+  if (key === "models.json" && /^\d+ 条\(list /.test(value)) {
+    return value.replace("条(list ", "条(可见 ").replace(" / hide ", " / 隐藏 ").replace(/;超出会让客户端模型列表渲染错乱/, "");
+  }
+  return value;
+}
+
+/** 值开头(含括号内)的状态词转成彩色标签,其余部分保留为说明。 */
+function statusValueEl(value: string): (El | string)[] {
+  if (!value) return ["—"];
+  const paren = /^[（(]([^()（）]+)[)）]$/.exec(value);
+  const probe = paren ? paren[1] : value;
+  for (const [words, kind] of [[STATUS_OK, "ok"], [STATUS_WARN, "warn"]] as const) {
+    for (const w of words) {
+      if (probe !== w && !probe.startsWith(w)) continue;
+      const rest = probe
+        .slice(w.length)
+        .replace(/^[(:：,，!！\s]+/, "")
+        .replace(/[)）!！\s]+$/, "")
+        .trim();
+      return [h("span", { class: `status-tag status-tag-${kind}` }, [w]), ...(rest ? [rest] : [])];
+    }
+  }
+  return [value];
+}
+
+type StatusRow = { key: string; value: string; sub: boolean };
+
+function parseStatusLines(lines: string[]): StatusRow[] {
+  const rows: StatusRow[] = [];
+  for (const raw of lines) {
+    for (const line of raw.split("\n")) {
+      if (!line.trim()) continue;
+      const m = /^(\s*)([^:：]+)[:：]\s*(.*)$/.exec(line);
+      if (!m || m[2].trim().length > 40) {
+        rows.push({ key: "", value: line.trim(), sub: /^\s+/.test(line) });
+        continue;
+      }
+      rows.push({ key: m[2].trim(), value: m[3].trim(), sub: m[1].length > 0 });
+    }
+  }
+  return rows;
+}
+
+function statusRowsEl(rows: StatusRow[]): El {
+  const wrap = h("div", { class: "status-rows" }, []);
+  for (const r of rows) {
+    if (!r.key) {
+      wrap.append(h("div", { class: `status-row status-row-note${r.sub ? " sub" : ""}` }, [h("div", { class: "status-row-val" }, [r.value])]));
+      continue;
+    }
+    wrap.append(
+      h("div", { class: `status-row${r.sub ? " sub" : ""}` }, [
+        h("div", { class: "status-row-key", title: r.key }, [statusLabel(r.key)]),
+        h("div", { class: "status-row-val" }, statusValueEl(friendlyStatusValue(r.key, r.value))),
+      ]),
+    );
+  }
+  return wrap;
+}
+
+function statusSummary(tool: string, chk: Awaited<ReturnType<typeof flows.detectAgentConfig>>): El {
+  const wrap = h("div", { class: "status-summary" }, []);
+  const official = tool === "codex" && config.codexAccount === "official";
+  const kind = official ? "muted" : chk.state;
+  const text = official
+    ? "官方账号模式(不使用自建 Provider)"
+    : chk.state === "ok"
+      ? "已接入当前网关"
+      : chk.state === "stale"
+        ? "配置待更新"
+        : "未接入当前网关";
+  wrap.append(h("span", { class: `status-badge status-badge-${kind}` }, [text]));
+  if (official) return wrap;
+  // 只保留有信息量的行:接口一行、不一致时才列期望/鉴权(一致时不再重复"鉴权一致")
+  if (chk.baseUrl) {
+    wrap.append(h("div", { class: "status-summary-line" }, [h("span", { class: "status-summary-label" }, ["接口"]), h("code", {}, [chk.baseUrl])]));
+  }
+  if (chk.state === "stale" && chk.expectedBaseUrl) {
+    wrap.append(h("div", { class: "status-summary-line" }, [h("span", { class: "status-summary-label" }, ["期望"]), h("code", {}, [chk.expectedBaseUrl])]));
+  }
+  if (!chk.keyMatches) {
+    wrap.append(
+      h("div", { class: "status-summary-line" }, [
+        h("span", { class: "status-summary-label" }, ["鉴权"]),
+        h("span", {}, [chk.baseUrl ? "与当前连接不一致" : "未写入"]),
+      ]),
+    );
+  }
+  return wrap;
+}
+
+/** 状态弹窗:先打开骨架再异步读取,原始行折叠在底部供排查。 */
+async function openAgentStatus(tool: string, name: string, load: () => Promise<string[]>): Promise<void> {
+  clearOverlays();
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const body = h("div", { class: "status-body" }, [h("div", { class: "log-empty" }, ["读取配置中…"])]);
+  const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
+  const modal = h("div", { class: "modal status-modal" }, [
+    h("h3", {}, [`${name} · 配置状态`]),
+    body,
+    h("div", { class: "modal-footer" }, [closeBtn]),
+  ]);
+  overlay.append(modal);
+  document.body.append(overlay);
+  closeBtn.addEventListener("click", () => overlay.remove());
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) overlay.remove();
+  });
+  try {
+    const lines = await load();
+    const chk = await flows.detectAgentConfig(tool, config);
+    const details = h("details", { class: "status-raw" }, [
+      h("summary", {}, ["原始输出"]),
+      h("pre", {}, [lines.join("\n")]),
+    ]);
+    body.replaceChildren(statusSummary(tool, chk), statusRowsEl(parseStatusLines(lines)), details);
+  } catch (e) {
+    body.replaceChildren(h("div", { class: "log-empty" }, [`读取失败: ${e}`]));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Agent 配置编辑器:行号 + 保存前格式校验(JSON/JSONC/TOML/YAML/ENV)
+// ---------------------------------------------------------------------------
+
+const FORMAT_LABEL: Record<flows.AgentConfigFormat, string> = {
+  json: "JSON",
+  jsonc: "JSON(允许注释)",
+  toml: "TOML",
+  yaml: "YAML",
+  dotenv: "ENV",
+};
+
+type EditorError = { message: string; line?: number; column?: number };
+
+function validateConfigText(format: flows.AgentConfigFormat, text: string): EditorError | null {
+  if (!text.trim()) return { message: "内容为空" };
+  try {
+    if (format === "json") JSON.parse(text);
+    else if (format === "jsonc") parseJsonc(text);
+    else if (format === "toml") parseToml(text);
+    else if (format === "yaml") {
+      const doc = parseYamlDocument(text);
+      if (doc.errors.length > 0) {
+        const e = doc.errors[0];
+        const pos = e.linePos?.[0];
+        return { message: e.message, line: pos?.line, column: pos?.col };
+      }
+    } else {
+      const lines = text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line || line.startsWith("#")) continue;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line)) return { message: "不是 KEY=VALUE 形式", line: i + 1 };
+      }
+    }
+    return null;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const lineCol = /line (\d+) column (\d+)/i.exec(message);
+    if (lineCol) return { message, line: Number(lineCol[1]), column: Number(lineCol[2]) };
+    const pos = /position (\d+)/i.exec(message);
+    if (pos) {
+      const before = text.slice(0, Number(pos[1]));
+      const line = before.split("\n").length;
+      return { message, line, column: Number(pos[1]) - before.lastIndexOf("\n") };
+    }
+    const lineOnly = /line (\d+)/i.exec(message);
+    return { message, line: lineOnly ? Number(lineOnly[1]) : undefined };
+  }
+}
+
+/** 打开某个 Agent 的配置编辑器(多文件用页签切换,未保存的编辑在页签间保留)。 */
+async function openAgentEditor(tool: string, name: string): Promise<void> {
+  let files: flows.AgentConfigFile[];
+  try {
+    files = await flows.agentConfigFiles(tool);
+  } catch (e) {
+    notify(`读取 ${name} 配置失败: ${e}`, "error");
+    return;
+  }
+  if (files.length === 0) {
+    notify(`${name} 没有可编辑的配置文件`, "error");
+    return;
+  }
+  clearOverlays();
+  const state = files.map((f) => ({ ...f }));
+  let active = -1; // loadTab 之前没有「当前文件」,避免用空 textarea 覆盖刚读到的内容
+
+  const tabs = h("div", { class: "cfg-editor-tabs" }, []);
+  const pathLine = h("div", { class: "cfg-editor-path hint" }, []);
+  const gutter = h("pre", { class: "cfg-editor-gutter", "aria-hidden": "true" }, []);
+  const ta = h("textarea", {
+    class: "cfg-code-editor",
+    spellcheck: "false",
+    wrap: "off",
+    autocapitalize: "off",
+    autocomplete: "off",
+  }, []);
+  const err = h("div", { class: "cfg-editor-error", role: "alert", hidden: "hidden" }, []);
+  const footerHint = h("span", { class: "cfg-editor-hint" }, []);
+  const saveBtn = h("button", { class: "btn", type: "button" }, ["保存"]);
+  const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
+
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const modal = h("div", { class: "modal cfg-editor-modal" }, [
+    h("h3", {}, [`${name} · 配置编辑`]),
+    ...(state.length > 1 ? [tabs] : []),
+    pathLine,
+    h("div", { class: "cfg-editor-wrap" }, [gutter, ta]),
+    err,
+    h("div", { class: "modal-footer" }, [footerHint, closeBtn, saveBtn]),
+  ]);
+  overlay.append(modal);
+  document.body.append(overlay);
+  const close = (): void => overlay.remove();
+  closeBtn.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const syncGutter = (): void => {
+    const n = ta.value.split("\n").length;
+    let nums = "";
+    for (let i = 1; i <= n; i++) nums += (i === 1 ? "" : "\n") + i;
+    gutter.textContent = nums;
+    gutter.scrollTop = ta.scrollTop;
+  };
+  const clearError = (): void => {
+    ta.classList.remove("invalid");
+    err.hidden = true;
+    err.textContent = "";
+  };
+  const loadTab = (i: number): void => {
+    if (active >= 0) state[active].text = ta.value;
+    active = i;
+    ta.value = state[i].text;
+    pathLine.textContent = state[i].path;
+    pathLine.title = state[i].path;
+    footerHint.textContent = `保存前校验 ${FORMAT_LABEL[state[i].format]} 格式`;
+    [...tabs.querySelectorAll<HTMLElement>(".cfg-editor-tab")].forEach((b, idx) => b.classList.toggle("active", idx === i));
+    clearError();
+    syncGutter();
+    ta.scrollTop = 0;
+    gutter.scrollTop = 0;
+    ta.focus();
+  };
+
+  state.forEach((f, i) => {
+    const tab = h("button", { class: "cfg-editor-tab", type: "button", title: f.path }, [f.label]);
+    tab.addEventListener("click", () => loadTab(i));
+    tabs.append(tab);
+  });
+  if (state.length > 1) tabs.firstElementChild?.classList.add("active");
+
+  ta.addEventListener("input", () => {
+    syncGutter();
+    clearError();
+  });
+  ta.addEventListener("scroll", () => {
+    gutter.scrollTop = ta.scrollTop;
+  });
+  ta.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab") return;
+    ev.preventDefault();
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    ta.value = ta.value.slice(0, start) + "  " + ta.value.slice(end);
+    ta.selectionStart = ta.selectionEnd = start + 2;
+    syncGutter();
+    clearError();
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const file = state[active];
+    const problem = validateConfigText(file.format, ta.value);
+    if (problem) {
+      ta.classList.add("invalid");
+      err.hidden = false;
+      const where = problem.line
+        ? `(第 ${problem.line} 行${problem.column ? `,第 ${problem.column} 列` : ""})`
+        : "";
+      err.textContent = `${FORMAT_LABEL[file.format]} 格式错误${where}:${problem.message}`;
+      ta.focus();
+      return;
+    }
+    void (async () => {
+      try {
+        const w = await bridge.writeWithBackup(file.path, ta.value);
+        state[active].text = ta.value;
+        clearError();
+        notify(`${name} · ${file.label} 已保存${w.backup ? `(备份: ${w.backup})` : ""}`, "info");
+        void detectAgentConfigOne(tool);
+        if (focusedAgent?.tool === tool) void focusAgent(tool, name, true);
+      } catch (e) {
+        err.hidden = false;
+        err.textContent = `保存失败: ${e}`;
+      }
+    })();
+  });
+
+  loadTab(0);
+}
+
 function bind(): void {
+  // 「⋯」菜单:点任意空白处、滚动容器、窗口缩放时关闭(ESC 在 boot 的全局处理器里关闭)
+  document.addEventListener("click", () => closeToolMenus());
+  // 左侧模型列表跟随右侧 Agent:点行聚焦该 Agent 已配置的模型;点 app 空白处还原全量。
+  // 用 composedPath(派发时快照)而非 target.closest:行内点击可能触发重渲染,把 target 摘出 DOM。
+  document.addEventListener("click", (ev) => {
+    const path = ev.composedPath() as Element[];
+    const has = (sel: string): boolean => path.some((n) => typeof n.matches === "function" && n.matches(sel));
+    if (has(".modal-overlay")) return; // 弹窗(含保存/删除的二次确认)不改变左侧聚焦与草稿
+    const row = path.find((n) => typeof n.matches === "function" && n.matches(".tool[id^='tool-']"));
+    if (row) {
+      if (has("button, input, label, .seg")) return; // 行内按钮/开关不触发聚焦
+      const spec = toolSpecs.find((s) => `tool-${s.id}` === row.id);
+      if (spec) void focusAgent(spec.id, spec.name);
+      return;
+    }
+    if (!has(".models-sidebar")) clearAgentFocus();
+  });
+  window.addEventListener("scroll", () => closeToolMenus(), true);
+  window.addEventListener("resize", () => closeToolMenus());
+
+  // 蒙层引导:跳到表单字段并聚焦
+  document.addEventListener("click", (ev) => {
+    const hit = (ev.target as Element | null)?.closest?.("[data-focus]") as HTMLElement | null;
+    if (!hit) return;
+    const input = document.getElementById(hit.dataset.focus ?? "");
+    input?.scrollIntoView({ block: "center", behavior: "smooth" });
+    (input as HTMLInputElement | null)?.focus();
+  });
+
   // 批量升级:升级全部可升级的 agent(各按现有安装方式)
   $("btn-upgrade-all").addEventListener("click", () => {
     const names = [...updStatus.entries()].filter(([, s]) => s.updateAvailable).map(([n]) => n);
@@ -1868,7 +3250,7 @@ function bind(): void {
   $("btn-expand-log").addEventListener("pointerdown", (e) => e.stopPropagation()); // 点按钮不触发拖拽
   $("btn-expand-log").addEventListener("click", () => {
     const expanded = $("footer").offsetHeight > FOOTER_MIN + 20;
-    setFooterHeight(expanded ? FOOTER_MIN : Math.floor(window.innerHeight / 2));
+    setFooterHeight(expanded ? FOOTER_MIN : Math.floor(rightColumnHeight() / 2));
   });
   $("footer-handle").addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -1888,48 +3270,81 @@ function bind(): void {
   });
 
   $("btn-save").addEventListener("click", () =>
-    run("保存配置", async () => {
+    run("保存连接", async () => {
       readFields();
-      if (!config.baseUrl && !config.apiKey) {
-        notify("Base URL 与 API Key 为空,未保存", "error");
+      const errs = validateForm();
+      if (errs.length > 0) {
+        showFormErrors(errs);
         return;
       }
       const path = await persistConfig();
-      notify(`配置已保存: ${path}`);
+      // 网关地址可能改了:让运行中的代理改用新上游(ensure_running 发现 upstream 不同会重启)
+      void ensureCodexProxy();
+      void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+      syncProxyEndpointHint();
+      renderProfileList();
+      renderGatewayChip();
+      notify(`连接已保存: ${path}`);
       syncOnboarding();
-      void detectAgentConfigs(); // 网关变化后重检各 agent 配置一致性(同步引导条)
+      void detectAgentConfigs();
     }),
   );
 
-  $("btn-del-config").addEventListener("click", () =>
-    confirmDialog("将删除保存的网关配置(config.json),表单恢复刚安装时的初始状态;各 Agent 已写入的配置不受影响。", () => {
-      void run("删除配置", async () => {
-        const path = await bridge.appConfigFile();
-        if (await bridge.exists(path)) await bridge.deleteFile(path);
-        resetForm();
-        notify("已删除应用配置,表单已恢复初始状态", "info");
+  $("btn-set-active").addEventListener("click", () =>
+    run("设为当前连接", async () => {
+      if (!(await activateEditingProfile({ test: false }))) return;
+      notify(`当前连接已切换为「${config.displayName}」`, "info");
+    }),
+  );
+
+  $("btn-del-config").addEventListener("click", () => {
+    const p = editingProfile();
+    if (!p) return;
+    // 至少保留一套连接(完整校验在保存/切换时做;这里不允许把列表删空)
+    if (config.profiles.length <= 1) {
+      notify("至少保留一套连接配置,无法删除最后一套", "error");
+      return;
+    }
+    confirmDialog(`将删除连接「${p.displayName || p.provider}」;各 Agent 已写入的配置不受影响。`, () => {
+      void run("删除连接", async () => {
+        const wasActive = p.id === config.activeProfileId;
+        config.profiles = config.profiles.filter((x) => x.id !== p.id);
+        editingProfileId = config.profiles[0].id;
+        if (wasActive) config = appcfg.applyProfile(config, editingProfileId);
+        fillFormFromProfile(editingProfile() ?? config.profiles[0]);
+        await persistConfig();
+        renderGatewayChip();
+        renderProfileList();
+        if (wasActive) {
+          await fetchAndRenderModels().catch(() => {});
+          void ensureCodexProxy();
+          void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+        }
+        syncProxyEndpointHint();
         void detectAgentConfigs();
+        notify("连接已删除", "info");
         syncOnboarding();
       });
-    }, "删除", "取消", "btn-danger-solid"),
-  );
+    }, "删除", "取消", "btn-danger-solid");
+  });
 
   $("btn-test").addEventListener("click", () =>
-    run("测试连接", async () => {
-      readFields();
-      if (!config.baseUrl) {
-        notify("请先填写 Base URL", "error");
-        return;
-      }
-      await fetchAndRenderModels();
-      // 连接成功即自动保存配置,无需再手动点「保存配置」
+    run("连接并保存", async () => {
+      if (!(await activateEditingProfile({ test: true }))) return;
       const path = await persistConfig();
-      notify(`配置已保存: ${path}`, "info");
-      syncOnboarding();
+      notify(`已切换到「${config.displayName}」并保存: ${path}`, "info");
     }),
   );
 
-  $("btn-fetch").addEventListener("click", () => $("btn-test").click());
+  $("btn-fetch").addEventListener("click", () => {
+    clearAgentFocus(); // 重新拉取 = 回到全量模型列表
+    $("btn-test").click();
+  });
+
+  // 每个 Agent 的「详情」:打开配置文件编辑器
+  for (const spec of toolSpecs) {
+    document.getElementById(`btn-${spec.id}-edit`)?.addEventListener("click", () => void openAgentEditor(spec.id, spec.name));
+  }
 
 
   $("btn-codex-config").addEventListener("click", () =>
@@ -1968,11 +3383,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-codex-status").addEventListener("click", () =>
-    run("Codex 状态", async () => {
-      log(await flows.codexStatus());
-    }),
-  );
+  $("btn-codex-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("codex", "Codex", () => flows.codexStatus());
+  });
 
   $("btn-codex-restore").addEventListener("click", () => openRestoreModal("codex"));
 
@@ -1990,12 +3404,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-reasonix-status").addEventListener("click", () =>
-    run("Reasonix 状态", async () => {
-      readFields();
-      log(await flows.reasonixStatus(config));
-    }),
-  );
+  $("btn-reasonix-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("reasonix", "Reasonix", () => flows.reasonixStatus(config));
+  });
 
   $("btn-reasonix-restore").addEventListener("click", () => openRestoreModal("reasonix"));
 
@@ -2031,12 +3443,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-dsh-status").addEventListener("click", () =>
-    run("dsh 状态", async () => {
-      readFields();
-      log(await flows.dshStatus(config));
-    }),
-  );
+  $("btn-dsh-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("dsh", "DeepSeek Harness (dsh)", () => flows.dshStatus(config));
+  });
 
   $("btn-dsh-restore").addEventListener("click", () => openRestoreModal("dsh"));
 
@@ -2054,12 +3464,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-grok-status").addEventListener("click", () =>
-    run("grok 状态", async () => {
-      readFields();
-      log(await flows.grokStatus(config));
-    }),
-  );
+  $("btn-grok-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("grok", "Grok", () => flows.grokStatus(config));
+  });
 
   $("btn-grok-restore").addEventListener("click", () => openRestoreModal("grok"));
 
@@ -2084,18 +3492,14 @@ function bind(): void {
 
   $("btn-workbuddy-config").addEventListener("click", buddyConfig("workbuddy", "WorkBuddy"));
   $("btn-codebuddy-config").addEventListener("click", buddyConfig("codebuddy", "CodeBuddy"));
-  $("btn-workbuddy-status").addEventListener("click", () =>
-    run("WorkBuddy 状态", async () => {
-      readFields();
-      log(await flows.buddyStatus("workbuddy", config));
-    }),
-  );
-  $("btn-codebuddy-status").addEventListener("click", () =>
-    run("CodeBuddy 状态", async () => {
-      readFields();
-      log(await flows.buddyStatus("codebuddy", config));
-    }),
-  );
+  $("btn-workbuddy-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("workbuddy", "WorkBuddy", () => flows.buddyStatus("workbuddy", config));
+  });
+  $("btn-codebuddy-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("codebuddy", "CodeBuddy", () => flows.buddyStatus("codebuddy", config));
+  });
   $("btn-workbuddy-restore").addEventListener("click", () => openRestoreModal("workbuddy"));
   $("btn-codebuddy-restore").addEventListener("click", () => openRestoreModal("codebuddy"));
 
@@ -2116,21 +3520,18 @@ function bind(): void {
       },
     ),
   );
-  $("btn-hermes-status").addEventListener("click", () =>
-    run("Hermes 状态", async () => {
-      readFields();
-      log(await flows.hermesStatus(config));
-    }),
-  );
+  $("btn-hermes-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("hermes", "Hermes", () => flows.hermesStatus(config));
+  });
   $("btn-hermes-restore").addEventListener("click", () => openRestoreModal("hermes"));
 
   $("btn-claude-config").addEventListener("click", () => openClaudeConfigModal());
 
-  $("btn-claude-status").addEventListener("click", () =>
-    run("Claude 状态", async () => {
-      log(await flows.claudeStatus());
-    }),
-  );
+  $("btn-claude-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("claude", "Claude Code", () => flows.claudeStatus());
+  });
 
   $("btn-claude-restore").addEventListener("click", () => openRestoreModal("claude"));
 
@@ -2148,12 +3549,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-pi-status").addEventListener("click", () =>
-    run("Pi 状态", async () => {
-      readFields();
-      log(await flows.piStatus(config));
-    }),
-  );
+  $("btn-pi-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("pi", "Pi agent", () => flows.piStatus(config));
+  });
 
   $("btn-pi-restore").addEventListener("click", () => openRestoreModal("pi"));
 
@@ -2171,12 +3570,10 @@ function bind(): void {
     }),
   );
 
-  $("btn-omp-status").addEventListener("click", () =>
-    run("omp 状态", async () => {
-      readFields();
-      log(await flows.ompStatus(config));
-    }),
-  );
+  $("btn-omp-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("omp", "Oh My Pi", () => flows.ompStatus(config));
+  });
 
   $("btn-omp-restore").addEventListener("click", () => openRestoreModal("omp"));
 
@@ -2197,12 +3594,10 @@ function bind(): void {
     ),
   );
 
-  $("btn-opencode-status").addEventListener("click", () =>
-    run("OpenCode 状态", async () => {
-      readFields();
-      log(await flows.opencodeStatus(config));
-    }),
-  );
+  $("btn-opencode-status").addEventListener("click", () => {
+    readFields();
+    void openAgentStatus("opencode", "OpenCode", () => flows.opencodeStatus(config));
+  });
 
   $("btn-opencode-restore").addEventListener("click", () => openRestoreModal("opencode"));
 
@@ -2320,6 +3715,57 @@ async function initAutostart(): Promise<void> {
   }
 }
 
+let dialogReturnFocus: HTMLElement | null = null;
+let dialogSeq = 0;
+
+function topOverlay(): HTMLElement | null {
+  const all = document.querySelectorAll<HTMLElement>(".modal-overlay");
+  return all.length ? all[all.length - 1] : null;
+}
+
+/** 动态插入的弹窗补齐 dialog 语义、初始焦点;全部关闭后把焦点还给触发元素。 */
+function syncDialogs(): void {
+  const top = topOverlay();
+  if (!top) {
+    if (dialogReturnFocus && document.contains(dialogReturnFocus)) dialogReturnFocus.focus();
+    dialogReturnFocus = null;
+    return;
+  }
+  if (top.dataset.dialogReady === "1") return;
+  top.dataset.dialogReady = "1";
+  const modal = top.querySelector<HTMLElement>(".modal");
+  if (!modal) return;
+  if (!dialogReturnFocus) dialogReturnFocus = document.activeElement as HTMLElement | null;
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  const title = modal.querySelector<HTMLElement>("h3");
+  if (title) {
+    if (!title.id) title.id = `dialog-title-${++dialogSeq}`;
+    modal.setAttribute("aria-labelledby", title.id);
+  } else {
+    modal.setAttribute("aria-label", "对话框");
+  }
+  modal.setAttribute("tabindex", "-1");
+  const target = modal.querySelector<HTMLElement>("input:not([type=checkbox]):not([type=radio]), textarea, [data-autofocus]") ?? modal;
+  requestAnimationFrame(() => target.focus());
+}
+
+/** Tab 焦点循环限制在最上层弹窗内。 */
+function trapDialogFocus(ev: KeyboardEvent): void {
+  if (ev.key !== "Tab") return;
+  const top = topOverlay();
+  if (!top) return;
+  const items = [...top.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.hasAttribute("disabled") && el.getClientRects().length > 0);
+  if (items.length === 0) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (!top.contains(active)) { ev.preventDefault(); first.focus(); return; }
+  if (ev.shiftKey && active === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && active === last) { ev.preventDefault(); first.focus(); }
+}
+
 async function boot(): Promise<void> {
   // 全局兜底:任何未捕获的异步错误都在输出面板可见
   window.addEventListener("unhandledrejection", (ev) => {
@@ -2331,6 +3777,7 @@ async function boot(): Promise<void> {
   // Promise 弹窗(确认/模型选择)走各自的关闭回调,保证 await 能结算
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeToolMenus();
       const overlays = document.querySelectorAll(".modal-overlay");
       const top = overlays[overlays.length - 1] as El | undefined;
       if (!top) return;
@@ -2345,7 +3792,11 @@ async function boot(): Promise<void> {
   const syncModalLock = (): void => {
     document.body.classList.toggle("modal-open", document.querySelectorAll(".modal-overlay").length > 0);
   };
-  new MutationObserver(syncModalLock).observe(document.body, { childList: true });
+  new MutationObserver(() => {
+    syncModalLock();
+    syncDialogs();
+  }).observe(document.body, { childList: true });
+  document.addEventListener("keydown", trapDialogFocus);
   build();
   bind();
   syncCardLock(); // 初始锁定模型列表/工具接入(避免加载配置前可交互)
@@ -2374,45 +3825,29 @@ async function boot(): Promise<void> {
   try {
     config = await bridge.loadAppConfig();
     fillForm(config);
+    renderGatewayChip();
   } catch {
     // 使用默认配置
   }
-  // 模型列表:有已保存的网关配置时刷新一次(过滤后为空会提示,不阻塞启动)
-  if (config.baseUrl) void refreshModelsForActive();
-  // Header 开关/端口与配置同步(默认开启;端口固定展示)
-  const proxySw = document.getElementById("chk-proxy-switch") as HTMLInputElement | null;
-  if (proxySw) proxySw.checked = config.codexProxy?.enabled ?? true;
-  void bridge
-    .proxyStatus()
-    .then((p) => {
-      if (p.running && p.codexHost) updateProxyBadge(p.codexHost, p.port);
-    })
-    .catch(() => {});
-  // Codex 转换代理自愈:开启代理模式时,若上次拉起的代理进程已退出(重启机器/异常退出),
-  // 启动本 app 即自动按当前网关配置重新拉起,保证 Codex 随时可用。
-  if ((config.codexProxy?.enabled ?? true) && config.baseUrl) {
-    const codexHome = await bridge.codexHome();
-    void bridge
-      .proxyStart(config.codexProxy?.port ?? 17321, config.baseUrl, CODX_PROXY_CONVERT_PATTERN, await bridge.joinPath(codexHome, "models.json"))
-      .then((st) => {
-        updateProxyBadge(st.codexHost, st.port);
-        if (st.hijackWarning) console.warn("[codex-proxy]", st.hijackWarning);
-      })
-      .catch(() => {
-        // 静默:启动期代理拉起失败不阻塞 UI,重跑「配置」时会再次尝试并报错
-      });
-  }
+  void syncDebugOnBoot();
+  // 代理自愈:开关打开时,若上次拉起的代理进程已退出(重启机器/异常退出),
+  // 启动本 app 即自动按当前网关配置重新拉起。Codex 官方模式由 ensureCodexProxy 内部跳过。
+  void ensureCodexProxy();
+  void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+  syncProxyEndpointHint();
   // 上次保存的模型列表先恢复(升级/刷新后不丢),随后再自动拉取刷新
   if (config.models && config.models.length > 0) {
     setModelRows(config.models);
   }
   // 首次打开:有上次保存的 Base URL 与 API Key 时自动拉取模型列表
+  // (只此一处;此前另有 refreshModelsForActive() 也会拉一次,导致启动时重复请求、日志重复)
   if (config.baseUrl && config.apiKey) {
     void run("自动拉取模型", async () => {
-      await fetchAndRenderModels();
-      await persistConfig().catch(() => {}); // 持久化最新模型列表(写入所属 profile)
+      await refreshModelsForActive();
     });
   }
+  // 首次使用或连接不完整:自动打开连接管理,主界面不摆表单
+  if (!config.baseUrl || !config.apiKey) openProfileModal();
   // 启动后异步检测各 agent 的配置一致性(方形徽标)
   void detectAgentConfigs();
   syncOnboarding();

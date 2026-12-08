@@ -2,6 +2,7 @@
 // 纯函数,不做文件 I/O。格式参考 pi 官方文档 models.md。
 
 import type { ResolvedModel } from "./models";
+import { parseJsonc } from "./util";
 
 export type PiProviderInput = {
   providerName: string;
@@ -14,7 +15,7 @@ export type PiProviderInput = {
 
 function parseDoc(text: string, path: string): Record<string, unknown> {
   try {
-    const doc = text.trim() ? JSON.parse(text) : {};
+    const doc = text.trim() ? parseJsonc(text) : {};
     if (typeof doc !== "object" || Array.isArray(doc)) throw new Error("顶层必须是对象");
     return doc as Record<string, unknown>;
   } catch (e) {

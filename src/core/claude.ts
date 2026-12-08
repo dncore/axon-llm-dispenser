@@ -3,6 +3,8 @@
 // ANTHROPIC_SMALL_FAST_MODEL 已弃用(由 HAIKU 取代),不再写入。
 // 模型名按真实上下文窗口加官方后缀 [1m] / [200k]。
 
+import { parseJsonc } from "./util";
+
 export type ClaudeRoleModel = {
   haiku: string; // ANTHROPIC_DEFAULT_HAIKU_MODEL
   sonnet: string; // ANTHROPIC_DEFAULT_SONNET_MODEL
@@ -21,6 +23,14 @@ export type ClaudeConfigInput = {
   /** 全局兜底窗口:仅当主模型 <200k 无后缀时设置;有后缀时不设以免冲突。 */
   maxContextTokens?: number;
 };
+
+/** Claude 转换代理默认端口(与 Codex 代理 17321 并列)。 */
+export const CLAUDE_PROXY_DEFAULT_PORT = 17322;
+
+/** 本地 Claude 代理的 base URL(Claude Code 会在其后拼 /v1/messages)。 */
+export function claudeProxyBaseUrl(port = CLAUDE_PROXY_DEFAULT_PORT, host = "localhost"): string {
+  return `http://${host}:${port}`;
+}
 
 /** 从 OpenAI 兼容 base_url 推导 Anthropic 端点:/api/v1 → /api/anthropic。 */
 export function deriveAnthropicUrl(baseUrl: string): string {
@@ -47,7 +57,7 @@ export function formatClaudeModel(id: string, contextWindow: number): string {
 export function patchClaudeSettings(text: string, input: ClaudeConfigInput): { text: string; changes: string[] } {
   let doc: Record<string, unknown>;
   try {
-    doc = text.trim() ? (JSON.parse(text) as Record<string, unknown>) : {};
+    doc = text.trim() ? parseJsonc<Record<string, unknown>>(text) : {};
   } catch {
     throw new Error("~/.claude/settings.json 不是合法 JSON,请手动检查后重试");
   }
@@ -105,7 +115,7 @@ export type ClaudeStatus = {
 export function parseClaudeStatus(text: string): ClaudeStatus {
   let env: Record<string, unknown> = {};
   try {
-    const doc = JSON.parse(text) as { env?: Record<string, unknown> };
+    const doc = parseJsonc<{ env?: Record<string, unknown> }>(text);
     env = doc.env ?? {};
   } catch {
     // 非法/缺失

@@ -3,19 +3,21 @@
 import * as bridge from "./bridge";
 import { AGENT_CLIS } from "./core/agents";
 import { buildResolvedModels, deriveKeyRef, gatewayOverlayFor, gatewayThinkingDisabled, isDeepseekModel, type ResolvedModel } from "./core/models";
-import { escapeRegExp, generateToken, maskToken, timestamp } from "./core/util";
+import { escapeRegExp, generateToken, maskToken, parseJsonc, timestamp } from "./core/util";
 import { BACKUP_KEEP_AUTO, pickStaleAutoBackups } from "./core/backup";
-import { patchCodexConfigToml, patchCodexCatalog, codexCatalogPlan, removeModelProviderSections, parseCodexStatus, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT, CODX_MAX_LISTED_MODELS, type CodexListedPlan } from "./core/codex";
+import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, codexCatalogPlan, removeModelProviderSections, parseCodexStatus, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT, CODX_MAX_LISTED_MODELS, type CodexListedPlan } from "./core/codex";
 import { patchReasonixProvider, patchReasonixModels, patchReasonixServeAuth, parseReasonixStatus } from "./core/reasonix";
 import { patchGrokConfigToml, patchGrokModels, parseGrokStatus } from "./core/grok";
 import { patchDshProvider, patchDshProviderModels, patchDshDefaultModel, removeDshOtherProviders, upsertDshCredentialYaml, parseDshStatus, type DshModelEntry } from "./core/dsh";
 import { patchOpenCodeConfig, patchOpenCodeModels, patchOpenCodeAuth, parseOpenCodeStatus } from "./core/opencode";
 import { chatCompletionsUrl, extractBuddyProvider, parseBuddyStatus, patchBuddyModelList, patchBuddyModels, type BuddyKind } from "./core/buddy";
 import { extractHermesProvider, parseHermesStatus, patchHermesConfig, patchHermesModelList } from "./core/hermes";
+import { modelsFromBuddyModels, modelsFromClaudeSettings, modelsFromCodexCatalog, modelsFromDshConfig, modelsFromGrokConfig, modelsFromOpenCodeConfig, modelsFromPiModels, modelsFromReasonixConfig, modelsFromYamlProvider, type AgentModel } from "./core/agent-models";
 import { patchOmpModelsYml, patchOmpModelsList, patchOmpConfigYml, parseOmpStatus, ompBaseUrl } from "./core/omp";
 import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
   compareAgentConfig,
+  normUrl,
   extractClaudeProvider,
   extractCodexProvider,
   extractDshProvider,
@@ -75,8 +77,10 @@ export async function detectAgentCli(tool: string): Promise<string | null> {
 /** 按当前网关配置推导某 agent 期望写入的 baseUrl(Codex 代理开关、Claude Anthropic 端点、omp 去 /v1)。 */
 export async function expectedBaseUrlFor(tool: string, cfg: bridge.AppConfig): Promise<string> {
   switch (tool) {
-    case "claude":
+    case "claude": {
+      if (cfg.claudeProxy?.enabled) return await claudeProxyUrlFor(cfg);
       return cfg.anthropicBaseUrl || (cfg.baseUrl ? deriveAnthropicUrl(cfg.baseUrl) : "");
+    }
     case "codex": {
       if (!(cfg.codexProxy?.enabled ?? true)) return cfg.baseUrl;
       let codexHost = "localhost";
@@ -93,6 +97,28 @@ export async function expectedBaseUrlFor(tool: string, cfg: bridge.AppConfig): P
     default:
       return cfg.baseUrl;
   }
+}
+
+/** Claude 代理的 base URL(按实际运行主机;未运行时 localhost)。 */
+async function claudeProxyUrlFor(cfg: bridge.AppConfig): Promise<string> {
+  const port = cfg.claudeProxy?.port ?? CLAUDE_PROXY_DEFAULT_PORT;
+  let host = "localhost";
+  try {
+    const p = await bridge.claudeProxyStatus();
+    if (p.running && p.host) host = p.host;
+  } catch {
+    // 状态不可得时用默认 localhost
+  }
+  return claudeProxyBaseUrl(port, host);
+}
+
+/** 按开关拉起 Claude 转换代理;返回应写入 ANTHROPIC_BASE_URL 的地址(未启用返回 null)。 */
+export async function ensureClaudeProxy(cfg: bridge.AppConfig): Promise<string | null> {
+  if (!cfg.claudeProxy?.enabled || !cfg.baseUrl) return null;
+  const home = await bridge.homeDir();
+  const settingsPath = await bridge.joinPath(home, ".claude", "settings.json");
+  const st = await bridge.claudeProxyStart(cfg.claudeProxy.port ?? CLAUDE_PROXY_DEFAULT_PORT, cfg.baseUrl, settingsPath);
+  return claudeProxyBaseUrl(st.port, st.host);
 }
 
 /** 检测某 agent 的配置文件里是否存在本 app 写入、且 baseUrl/Key 一致的 provider。 */
@@ -124,9 +150,11 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
       break;
     }
     case "dsh": {
-      const settingsPath = await bridge.joinPath(dshH, "settings.yaml");
+      const cfgFile = await readDshConfig();
       const credPath = await bridge.joinPath(dshH, ".credentials.yaml");
-      found = extractDshProvider(await bridge.readFileOrEmpty(settingsPath), await bridge.readFileOrEmpty(credPath), cfg.provider);
+      found = extractDshProvider(cfgFile.text, await bridge.readFileOrEmpty(credPath), cfg.provider);
+      // .credentials.yaml 存的是引用(user_…),读不到明文:视为凭据已配置,按当前 Key 比对
+      if (found.baseUrl && found.apiKey && /^user_/.test(found.apiKey)) found.apiKey = cfg.apiKey;
       break;
     }
     case "grok": {
@@ -149,6 +177,14 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
     case "pi": {
       const modelsPath = await bridge.joinPath(piH, "models.json");
       found = extractPiProvider(await bridge.readFileOrEmpty(modelsPath), cfg.provider);
+      // pi-agent-dispenser 把自定义网关写在自己的 custom-providers.json 里(不在 Pi 的 models.json):
+      // provider 名可能不同,按 baseUrl 与当前连接比对(同名 provider 则直接认)
+      if (found.baseUrl === null) {
+        const plugin = await readPiPluginProvider();
+        if (plugin && (plugin.name === cfg.provider || normUrl(plugin.baseUrl) === normUrl(wantUrl))) {
+          found = { baseUrl: plugin.baseUrl, apiKey: plugin.apiKey || null };
+        }
+      }
       break;
     }
     case "opencode": {
@@ -201,12 +237,12 @@ async function readInventorySources(tool: string): Promise<InventorySources> {
     }
     case "dsh": {
       const dir = await bridge.dshHome();
-      const settings = await bridge.joinPath(dir, "settings.yaml");
+      const config = await readDshConfig();
       const credentials = await bridge.joinPath(dir, ".credentials.yaml");
       return {
-        texts: { settings: await read(settings), credentials: await read(credentials) },
-        paths: { settings, credentials },
-        display: [settings, credentials],
+        texts: { settings: config.text, credentials: await read(credentials) },
+        paths: { settings: config.path, credentials },
+        display: [config.path, credentials],
       };
     }
     case "pi": {
@@ -268,6 +304,150 @@ export async function agentInventories(cfg: bridge.AppConfig): Promise<AgentInve
     out.push(inv);
   }
   return out;
+}
+
+export type AgentModelSource = { ids: AgentModel[]; source: string; editable: boolean; reason?: string };
+
+/** 读取某个 Agent 配置里已写入的模型(左侧列表按 Agent 聚焦用)。
+ *  editable=false 时不支持在左侧增删改(Claude 角色映射 / cordis 形态的 dsh)。 */
+export async function agentModels(tool: string, cfg: bridge.AppConfig): Promise<AgentModelSource> {
+  const home = await bridge.homeDir();
+  const readAt = async (path: string): Promise<{ text: string; source: string }> => ({ text: await bridge.readFileOrEmpty(path), source: path });
+  switch (tool) {
+    case "claude": {
+      const x = await readAt(await bridge.joinPath(home, ".claude", "settings.json"));
+      return { ids: modelsFromClaudeSettings(x.text), source: x.source, editable: false, reason: "Claude 的模型由角色映射管理,请在「配置」弹窗里调整" };
+    }
+    case "codex": {
+      const x = await readAt(await bridge.joinPath(await bridge.codexHome(), "models.json"));
+      return { ids: modelsFromCodexCatalog(x.text), source: x.source, editable: true };
+    }
+    case "pi": {
+      const x = await readAt(await bridge.joinPath(home, ".pi", "agent", "models.json"));
+      const ids = modelsFromPiModels(x.text, cfg.provider);
+      // 插管型接入(pi-agent-dispenser):models.json 里没有本 provider,模型由插件维护,
+      // 在左侧保存只会被 planRefreshPi 以「先跑配置」拒绝——直接标为只读并说明原因。
+      if (ids.length === 0) {
+        const plugin = await readPiPluginProvider();
+        if (plugin && (plugin.name === cfg.provider || normUrl(plugin.baseUrl) === normUrl(cfg.baseUrl))) {
+          return { ids: [], source: x.source, editable: false, reason: "Pi 由 pi-agent-dispenser 插件管理,模型请在插件里维护" };
+        }
+      }
+      return { ids, source: x.source, editable: true };
+    }
+    case "opencode": {
+      const x = await readAt(await bridge.joinPath(await bridge.opencodeHome(), "opencode.json"));
+      return { ids: modelsFromOpenCodeConfig(x.text, cfg.provider), source: x.source, editable: true };
+    }
+    case "workbuddy":
+    case "codebuddy": {
+      const x = await readAt(await buddyModelsPath(tool as BuddyKind));
+      return { ids: modelsFromBuddyModels(x.text, buddyVendor(cfg)), source: x.source, editable: true };
+    }
+    case "reasonix": {
+      const x = await readAt(await bridge.joinPath(await bridge.reasonixHome(), "config.toml"));
+      return { ids: modelsFromReasonixConfig(x.text, cfg.provider), source: x.source, editable: true };
+    }
+    case "grok": {
+      const x = await readAt(await bridge.joinPath(await bridge.grokHome(), "config.toml"));
+      return { ids: modelsFromGrokConfig(x.text, cfg.provider), source: x.source, editable: true };
+    }
+    case "dsh": {
+      const f = await readDshConfig();
+      return {
+        ids: modelsFromDshConfig(f.text, cfg.provider),
+        source: f.path,
+        editable: !f.cordis,
+        ...(f.cordis ? { reason: "当前 dsh 使用 cordis.patch.yml,模型请在该文件/插件里维护" } : {}),
+      };
+    }
+    case "omp": {
+      const x = await readAt(await bridge.joinPath(home, ".omp", "agent", "models.yml"));
+      return { ids: modelsFromYamlProvider(x.text, ["providers", cfg.provider]), source: x.source, editable: true };
+    }
+    case "hermes": {
+      const x = await readAt(await bridge.joinPath(await bridge.hermesHome(), "config.yaml"));
+      return { ids: modelsFromYamlProvider(x.text, ["providers", cfg.provider]), source: x.source, editable: true };
+    }
+    default:
+      return { ids: [], source: "", editable: false };
+  }
+}
+
+export type AgentConfigFormat = "json" | "jsonc" | "toml" | "yaml" | "dotenv";
+export type AgentConfigFile = { label: string; path: string; format: AgentConfigFormat; text: string };
+
+/** 某个 Agent 可编辑的配置文件清单(详情弹窗用);不存在时 text 为空串。 */
+export async function agentConfigFiles(tool: string): Promise<AgentConfigFile[]> {
+  const home = await bridge.homeDir();
+  const join = (...p: string[]) => bridge.joinPath(...p);
+  const specs: { label: string; path: string; format: AgentConfigFormat }[] = [];
+  switch (tool) {
+    case "claude":
+      specs.push({ label: "settings.json", path: await join(home, ".claude", "settings.json"), format: "jsonc" });
+      break;
+    case "codex": {
+      const dir = await bridge.codexHome();
+      specs.push({ label: "config.toml", path: await join(dir, "config.toml"), format: "toml" });
+      specs.push({ label: "models.json", path: await join(dir, "models.json"), format: "json" });
+      break;
+    }
+    case "dsh": {
+      const dir = await bridge.dshHome();
+      const cfgFile = await readDshConfig();
+      specs.push({ label: cfgFile.cordis ? "cordis.patch.yml" : "settings.yaml", path: cfgFile.path, format: "yaml" });
+      specs.push({ label: ".credentials.yaml", path: await join(dir, ".credentials.yaml"), format: "yaml" });
+      break;
+    }
+    case "pi": {
+      const dir = await join(home, ".pi", "agent");
+      specs.push({ label: "models.json", path: await join(dir, "models.json"), format: "json" });
+      specs.push({ label: "settings.json", path: await join(dir, "settings.json"), format: "json" });
+      break;
+    }
+    case "omp": {
+      const dir = await join(home, ".omp", "agent");
+      specs.push({ label: "models.yml", path: await join(dir, "models.yml"), format: "yaml" });
+      specs.push({ label: "config.yml", path: await join(dir, "config.yml"), format: "yaml" });
+      break;
+    }
+    case "reasonix": {
+      const dir = await bridge.reasonixHome();
+      specs.push({ label: "config.toml", path: await join(dir, "config.toml"), format: "toml" });
+      specs.push({ label: ".env", path: await join(dir, ".env"), format: "dotenv" });
+      break;
+    }
+    case "opencode": {
+      specs.push({ label: "opencode.json", path: await join(await bridge.opencodeHome(), "opencode.json"), format: "jsonc" });
+      specs.push({ label: "auth.json", path: await join(await bridge.opencodeDataHome(), "auth.json"), format: "json" });
+      break;
+    }
+    case "grok":
+      specs.push({ label: "config.toml", path: await join(await bridge.grokHome(), "config.toml"), format: "toml" });
+      break;
+    case "workbuddy":
+    case "codebuddy":
+      specs.push({ label: "models.json", path: await buddyModelsPath(tool as BuddyKind), format: "json" });
+      break;
+    case "hermes":
+      specs.push({ label: "config.yaml", path: await join(await bridge.hermesHome(), "config.yaml"), format: "yaml" });
+      break;
+  }
+  const out: AgentConfigFile[] = [];
+  for (const s of specs) out.push({ ...s, text: await bridge.readFileOrEmpty(s.path) });
+  return out;
+}
+
+/** dsh 配置文件:旧版 settings.yaml,或 cordis 版 ~/.dsh/cordis.patch.yml(列表补丁形态)。 */
+async function readDshConfig(): Promise<{ path: string; text: string; cordis: boolean }> {
+  const dir = await bridge.dshHome();
+  const legacy = await bridge.joinPath(dir, "settings.yaml");
+  const legacyText = await bridge.readFileOrEmpty(legacy);
+  if (legacyText.trim()) return { path: legacy, text: legacyText, cordis: false };
+  const cordis = await bridge.joinPath(dir, "cordis.patch.yml");
+  const cordisText = await bridge.readFileOrEmpty(cordis);
+  if (cordisText.trim()) return { path: cordis, text: cordisText, cordis: true };
+  return { path: legacy, text: legacyText, cordis: false };
 }
 
 /** 删除点名的同凭据 provider(先重读文件并重新校验,防检测后文件被外部改动)。 */
@@ -485,6 +665,27 @@ export async function configureCodex(cfg: bridge.AppConfig, modelIds: string[], 
   return { changes: patched.changes, lines };
 }
 
+/** 代理开关切换后同步 Codex 已写入的端点:只改本 app provider 段的 base_url。
+ *  未配置过(段不存在)或官方账号模式时不写盘,等「配置」按当前开关写入。 */
+export async function syncCodexProxyEndpoint(cfg: bridge.AppConfig): Promise<{ changed: boolean; lines: string[] }> {
+  if (cfg.codexAccount === "official") {
+    return { changed: false, lines: ["官方账号模式:不使用自建 provider,跳过端点同步"] };
+  }
+  const configPath = await bridge.joinPath(await bridge.codexHome(), "config.toml");
+  const text = await bridge.readFileOrEmpty(configPath);
+  const want = await expectedBaseUrlFor("codex", cfg);
+  const r = patchCodexProviderBaseUrl(text, cfg.provider, want);
+  if (!r.found) {
+    return { changed: false, lines: [`Codex 尚未写入 [model_providers.${cfg.provider}],端点等「配置」时按开关写入`] };
+  }
+  if (!r.changed) return { changed: false, lines: [`Codex 端点已是 ${want}`] };
+  const w = await bridge.writeWithBackup(configPath, r.text);
+  const lines = [`Codex 端点已同步: base_url = ${want}`];
+  const bl = backupLine(w);
+  if (bl) lines.push(bl);
+  return { changed: true, lines };
+}
+
 /** 本 app 用过的 provider 名(当前值 + 历史值:改过名后旧条目仍属本 app,并可在下架时一并清理)。 */
 function ownProviderNames(cfg: bridge.AppConfig): string[] {
   return [...new Set([cfg.provider, ...(cfg.knownProviders ?? [])])].filter((n) => n.length > 0);
@@ -666,14 +867,15 @@ export async function configureDsh(cfg: bridge.AppConfig, modelIds: string[]): P
 
 export async function dshStatus(cfg: bridge.AppConfig): Promise<string[]> {
   const home = await bridge.dshHome();
-  const settingsPath = await bridge.joinPath(home, "settings.yaml");
+  const cfgFile = await readDshConfig();
+  const settingsPath = cfgFile.path;
   const credPath = await bridge.joinPath(home, ".credentials.yaml");
   const apiKeyEnv = deriveKeyRef(cfg.provider);
-  const s = parseDshStatus(await bridge.readFileOrEmpty(settingsPath), await bridge.readFileOrEmpty(credPath), cfg.provider, apiKeyEnv);
+  const s = parseDshStatus(cfgFile.text, await bridge.readFileOrEmpty(credPath), cfg.provider, apiKeyEnv);
   const cli = await detectAgentCli("dsh");
   return [
     `dsh home: ${home}`,
-    `settings.yaml: ${s.settingsExists ? "存在" : "缺失"}`,
+    `配置文件: ${settingsPath}${cfgFile.cordis ? "(cordis 形态,由 - id: llm-pi-ai 补丁管理)" : ""}`,
     `.credentials.yaml: ${s.credentialsExists ? "存在" : "缺失"}`,
     `provider ${cfg.provider}: ${s.providerConfigured ? `已配置(${s.providerModels} 个模型)` : "未配置"}`,
     `  api_key_env: ${s.providerApiKeyEnv ?? "(无)"}`,
@@ -740,7 +942,7 @@ export async function grokStatus(cfg: bridge.AppConfig): Promise<string[]> {
 // Claude Code
 // ---------------------------------------------------------------------------
 
-import { deriveAnthropicUrl, formatClaudeModel, patchClaudeSettings, parseClaudeStatus } from "./core/claude";
+import { CLAUDE_PROXY_DEFAULT_PORT, claudeProxyBaseUrl, deriveAnthropicUrl, formatClaudeModel, patchClaudeSettings, parseClaudeStatus } from "./core/claude";
 import { patchPiModelsJson, patchPiSettings, parsePiStatus } from "./core/pi";
 
 export type ClaudeRoleSelection = {
@@ -780,7 +982,9 @@ export async function configureClaude(cfg: bridge.AppConfig, roles: ClaudeRoleSe
     return formatClaudeModel(id, cw);
   };
   const mainCw = buildResolvedModels([roles.main])[0]?.contextWindow ?? 0;
-  const anthropicBaseUrl = cfg.anthropicBaseUrl || deriveAnthropicUrl(cfg.baseUrl);
+  const anthropicBaseUrl = cfg.claudeProxy?.enabled
+    ? await claudeProxyUrlFor(cfg)
+    : cfg.anthropicBaseUrl || deriveAnthropicUrl(cfg.baseUrl);
   const originalJson = await bridge.readFileOrEmpty(settingsPath);
   const patched = patchClaudeSettings(originalJson, {
     anthropicBaseUrl,
@@ -863,16 +1067,45 @@ export async function configurePi(cfg: bridge.AppConfig, modelIds: string[]): Pr
   return { changes: allChanges, lines };
 }
 
+type PiPluginProvider = { name: string; baseUrl: string; apiKey: string; models: string[] };
+
+/** pi-agent-dispenser 的自定义网关:存于 ~/.pi/agent/custom-providers.json(不在 Pi 的 models.json)。 */
+async function readPiPluginProvider(): Promise<PiPluginProvider | null> {
+  const home = await bridge.homeDir();
+  const text = await bridge.readFileOrEmpty(await bridge.joinPath(home, ".pi", "agent", "custom-providers.json"));
+  if (!text.trim()) return null;
+  try {
+    const doc = parseJsonc<{ provider?: Record<string, unknown> }>(text);
+    const p = doc.provider;
+    if (!p || typeof p.baseUrl !== "string" || !p.baseUrl) return null;
+    return {
+      name: typeof p.name === "string" ? p.name : "",
+      baseUrl: p.baseUrl,
+      apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+      models: Array.isArray(p.models) ? p.models.filter((x): x is string => typeof x === "string") : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function piStatus(cfg: bridge.AppConfig): Promise<string[]> {
   const home = await bridge.homeDir();
   const piDir = await bridge.joinPath(home, ".pi", "agent");
   const modelsPath = await bridge.joinPath(piDir, "models.json");
   const settingsPath = await bridge.joinPath(piDir, "settings.json");
   const s = parsePiStatus(await bridge.readFileOrEmpty(modelsPath), await bridge.readFileOrEmpty(settingsPath), cfg.provider);
+  // 插件管理的情况:models.json 里没有本 app 的 provider,但插件的 custom-providers.json 指向同一网关
+  const plugin = s.providerConfigured ? null : await readPiPluginProvider();
+  const expected = await expectedBaseUrlFor("pi", cfg);
+  const viaPlugin = plugin && (plugin.name === cfg.provider || normUrl(plugin.baseUrl) === normUrl(expected)) ? plugin : null;
   return [
     `Pi 配置: ${piDir}`,
     `models.json: ${s.modelsExists ? "存在" : "缺失"}`,
-    `provider ${cfg.provider}: ${s.providerConfigured ? `已配置(${s.providerModels} 个模型, baseURL=${s.providerBaseUrl})` : "未配置"}`,
+    viaPlugin
+      ? `provider ${cfg.provider}: 已配置(由 pi-agent-dispenser 管理;插件 provider=${viaPlugin.name}, baseURL=${viaPlugin.baseUrl})`
+      : `provider ${cfg.provider}: ${s.providerConfigured ? `已配置(${s.providerModels} 个模型, baseURL=${s.providerBaseUrl})` : "未配置"}`,
+    ...(viaPlugin ? [`插件凭据: custom-providers.json(API Key ${viaPlugin.apiKey ? "已写入" : "缺失"})`] : []),
     `settings.json: ${s.settingsExists ? "存在" : "缺失"}`,
     `defaultProvider: ${s.defaultProvider ?? "(未设置)"}`,
     `defaultModel: ${s.defaultModel ?? "(未设置)"}`,
@@ -1474,6 +1707,64 @@ export async function planRefreshGrok(cfg: bridge.AppConfig, modelIds: string[])
       return [`config.toml 已更新(${written.path})` + backupSuffix(written)];
     },
   };
+}
+
+/** Pi:只刷新 models.json 里本 provider 的 models(保留现有 baseUrl/API Key)。 */
+export async function planRefreshPi(cfg: bridge.AppConfig, modelIds: string[]): Promise<ModelsRefreshPlan> {
+  const agent = "Pi";
+  const home = await bridge.homeDir();
+  const modelsPath = await bridge.joinPath(home, ".pi", "agent", "models.json");
+  const text = await bridge.readFileOrEmpty(modelsPath);
+  let baseUrl = cfg.baseUrl;
+  let apiKey = cfg.apiKey;
+  try {
+    const doc = parseJsonc<{ providers?: Record<string, { baseUrl?: string; apiKey?: string }> }>(text);
+    const p = doc.providers?.[cfg.provider];
+    if (!p) return skipPlan(agent, `models.json 无 providers.${cfg.provider}(先跑「配置」)`);
+    if (p.baseUrl) baseUrl = p.baseUrl;
+    if (p.apiKey) apiKey = p.apiKey;
+  } catch {
+    return skipPlan(agent, "models.json 不是合法 JSON");
+  }
+  const r = patchPiModelsJson(text, { providerName: cfg.provider, baseUrl, apiKey, models: buildResolvedModels(modelIds) });
+  if (r.changes.length === 0) return noChangePlan(agent);
+  return {
+    agent,
+    changes: r.changes,
+    apply: async () => {
+      const written = await bridge.writeWithBackup(modelsPath, r.text);
+      return [`models.json 已更新(${written.path})` + backupSuffix(written)];
+    },
+  };
+}
+
+/** 按指定模型 id 生成某 Agent 的「仅更新模型列表」计划(左侧增删改后保存用)。 */
+export async function planRefreshOne(tool: string, cfg: bridge.AppConfig, modelIds: string[]): Promise<ModelsRefreshPlan> {
+  switch (tool) {
+    case "codex":
+      // 不传 listed:沿用现有 visible/hide 状态,新增条目按上限自动归入可见集合
+      return planRefreshCodex(cfg, modelIds);
+    case "dsh":
+      return planRefreshDsh(cfg, modelIds);
+    case "omp":
+      return planRefreshOmp(cfg, modelIds);
+    case "reasonix":
+      return planRefreshReasonix(cfg, modelIds);
+    case "opencode":
+      return planRefreshOpenCode(cfg, modelIds);
+    case "grok":
+      return planRefreshGrok(cfg, modelIds);
+    case "pi":
+      return planRefreshPi(cfg, modelIds);
+    case "workbuddy":
+      return planRefreshBuddy("workbuddy", cfg, modelIds);
+    case "codebuddy":
+      return planRefreshBuddy("codebuddy", cfg, modelIds);
+    case "hermes":
+      return planRefreshHermes(cfg, modelIds);
+    default:
+      return skipPlan(tool, "该 Agent 不支持在这里编辑模型");
+  }
 }
 
 /** 全部目标的刷新计划(未接入的自动跳过)。codexListed 为 Codex 已确认的可见集合(可选);
