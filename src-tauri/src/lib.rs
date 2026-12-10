@@ -89,8 +89,16 @@ pub fn set_tray_update<R: tauri::Runtime>(app: &tauri::AppHandle<R>, latest: Opt
 fn setup_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     let menu = build_tray_menu(app, None)?;
 
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon(app.default_window_icon().cloned().unwrap_or_else(|| tauri::image::Image::new(&[], 0, 0)))
+    // macOS 菜单栏图标按 HIG 用「模板图」:纯白绘制、只有 alpha 有意义,
+    // 系统会按明暗模式自动着色(浅色栏=黑、深色栏=白),不需要单独出两套图。
+    // 其它平台(Windows 托盘)仍用彩色应用图标。
+    #[cfg(target_os = "macos")]
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")).ok();
+    #[cfg(not(target_os = "macos"))]
+    let tray_icon: Option<tauri::image::Image> = None;
+
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon.or_else(|| app.default_window_icon().cloned()).unwrap_or_else(|| tauri::image::Image::new(&[], 0, 0)))
         .tooltip(TRAY_TOOLTIP)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -104,8 +112,10 @@ fn setup_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()>
             if let TrayIconEvent::Click { button: MouseButton::Left, .. } = event {
                 show_main_window(tray.app_handle());
             }
-        })
-        .build(app)?;
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_as_template(true); // 关键:让系统把白色当模板重新着色
+    builder.build(app)?;
     Ok(())
 }
 
@@ -215,6 +225,7 @@ pub fn run() {
             commands::detect_cli,
             commands::detect_cli_in,
             commands::fetch_models,
+            commands::probe_tools_endpoint,
             commands::open_url,
             commands::app_version,
             commands::proxy_start,
@@ -227,6 +238,8 @@ pub fn run() {
             agent_update::agent_update,
             agent_update::agent_install,
             agent_update::pi_extensions_update,
+            agent_update::npm_package_status,
+            agent_update::npm_package_install,
             app_update::check_update,
             app_update::update_macos,
             debug_server::debug_start,

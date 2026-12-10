@@ -4,7 +4,7 @@
 
 <h1 align="center">Axon LLM dispenser</h1>
 
-<p align="center">把<strong>你自有的 OpenAI 兼容网关</strong>(任意 <code>base_url</code> + <code>api_key</code>)一键配置到各 Agent 工具(Codex、Claude Code、dsh、Pi、omp、Reasonix、Grok、WorkBuddy、CodeBuddy、Hermes 等,持续扩展)</p>
+<p align="center">把<strong>你自有的 OpenAI 兼容网关</strong>(任意 <code>base_url</code> + <code>api_key</code>)一键配置到各 Agent 工具(Codex、Claude Code、dsh、Pi、omp、Reasonix、Grok、WorkBuddy、CodeBuddy、Hermes 等,持续扩展),<br>并把网关的<strong>网页搜索 / 网页抓取</strong>以 MCP 工具接回各 Agent</p>
 
 <p align="center"><em>关于命名：<strong>Axon（轴突）</strong>是神经元的一部分，由神经细胞的细胞本体向外延伸突起，是神经系统中主要的神经信号传递渠道。本项目作为 provider 鉴权分配器，行为非常接近轴突的生物学意义，因此命名 Axon。</em></p>
 
@@ -42,7 +42,7 @@
 - **在左侧增删改已配置模型**：Agent 视角支持添加（回车/「添加」）、改 id（✎）与删除（×）。「添加模型」工具条固定在模型列表顶部（列表滚动时不移动，状态区单独滚动）。改动先落在草稿（行数实时变化），点「保存」时先算变更并**二次确认**才写盘；删除同样先二次确认且只改草稿。「撤销」放弃未保存的修改。保存走各 Agent 的「仅更新模型列表」逻辑，不改 base_url / 密钥 / 默认模型，外部改动过自动备份 `.bak-*`。Claude（角色映射）与 cordis 形态的 dsh（`cordis.patch.yml`）为只读并说明原因
 - **Pi 的接入检测兼容 pi-agent-dispenser**：插件把自定义网关写在 `~/.pi/agent/custom-providers.json`（不在 Pi 的 `models.json`），且 provider 名可能与本 app 不同——检测会按 **baseUrl 是否一致** 认作已接入，名称相同时直接认；状态弹窗会注明「由 pi-agent-dispenser 管理」
 - **「状态」改为弹窗**：先给结论（已接入 / 待更新 / 未接入）与实际/期望端点、鉴权是否一致，再把状态字段逐条排版（状态词转彩色标签、去掉开发者措辞），原始输出折叠在底部供排查；不再刷底部终端日志
-- **每个 Agent 的「详情」**：打开其配置文件的编辑器（多文件用页签切换），带行号、等宽字体与滚动同步；保存前按格式校验（JSON / JSONC / TOML / YAML / ENV），不合法时输入框标红并给出「第几行第几列 + 原始错误」，不写盘；合法才写，外部改动过自动备份 `.bak-*`。Claude 的 `settings.json` 允许注释与尾逗号（JSONC），不会再因为一条尾逗号读不到配置
+- **每个 Agent 的「详情」**：打开其配置文件的编辑器（多文件用页签切换），带行号、等宽字体与滚动同步；保存前按格式校验（JSON / JSONC / TOML / YAML / ENV），不合法时输入框标红并给出「第几行第几列 + 原始错误」，不写盘；合法才写，外部改动过自动备份 `.bak-*`。Claude 的 `settings.json` **只接受严格 JSON**（实测 Claude Code 2.1.340：一个尾逗号或注释会让它整份跳过并报 `Invalid or malformed JSON (line N, column M)`）；本 app 读取时容忍 JSONC，但检测到非严格 JSON 会在配置状态里标「注意：Claude Code 会整份跳过」，点「配置」即按严格 JSON 重写
 - **工具接入的全局操作**（接入详情 / 同步模型 / 升级）独立成一条工具栏，与 Agent 列表分开，不再像列表表头
 - header 红绿灯实时指示连接状态（灰=未测试 / 蓝脉冲=连接中 / 绿=成功 / 红=失败）
 - 配置保存后重启自动加载并**自动拉取当前连接的模型列表**（模型列表按 profile 持久化，切换不丢）
@@ -99,6 +99,34 @@
   想主动改选（不超上限时）用 Codex 卡片的 **选模型** 按钮，只写 models.json 的可见性，不动 config.toml
 - **切换 Provider 时 model 跟随**：config.toml 顶层的 `model` 不在新网关模型列表里（旧网关的模型已失效）时自动改写为默认模型并在日志里显示 `model: 旧 → 新`；
   仍在新列表内则保留（尊重你在 Codex 里的选择）；`models.json` 里旧 provider 名下的下架条目一并清理，不在选择器里残留
+
+### MCP 工具（DeepSeek 联网搜索）
+
+把算力平台的「网页搜索 / 网页抓取」以 MCP 工具（`web_search` / `web_fetch`）接回各 Agent。
+动机：走本网关的 Agent（尤其 Claude Code）用不了 Anthropic 服务端的 WebSearch（网关会 422），也没有内置搜索；
+这个 MCP 直接调平台的 `/api/v1/tools/search` 与 `/tools/fetch`（协议与 DeepSeek 官方 Tools API 一致），**调用工具接口不占用模型额度**。
+接口说明见内部文档《网页搜索 / 网页抓取 API 使用说明》（MCP 卡片右上角「接口文档」直达）。
+
+- **包**：`@lphal/deepseek-tool-search`（stdio MCP，Node ≥ 20.19）；卡片上的安装图标/「安装」按钮会检测 npm 全局安装状态并一键 `npm install -g` 到**固定版本**（写进配置的也是这个版本，不追 latest）。
+  **写入前必须已安装**：点「写入」或任一 Agent 芯片时先检测，未安装会弹「安装并写入」——同意则装完继续写，取消则一条配置都不写（依赖 npx 现拉会让各客户端首次启动超时）
+- **凭据复用当前连接**：`DEEPSEEK_API_KEY` = 当前连接的 API Key，`DEEPSEEK_SEARCH_API_BASE_URL` / `DEEPSEEK_FETCH_API_BASE_URL` = 当前 Base URL 后接 `/tools`。
+  写入前会先 `POST {base}/search` 探测：200=可用，401=Key 无效，402=额度不足，404=换下一个候选端点（`/api/v1/tools` → `/v1/tools`）；**切换连接后所有 Agent 的 MCP 条目会显示「待更新」**
+- **写入位置**（只新增/更新 `deepseek-search` 这一条，其它 MCP server 与文件其余内容原样保留；外部改动过才备份 `.bak-*`）：
+
+  | Agent | 文件 | 形状 |
+  |---|---|---|
+  | Codex | `~/.codex/config.toml` | `[mcp_servers.deepseek-search]` + `.env` 子表，带 `startup_timeout_sec = 120` |
+  | Claude Code | `~/.claude.json`（**不是** settings.json） | 顶层 `mcpServers`（user scope） |
+  | Pi | `~/.pi/agent/mcp.json` | `mcpServers` |
+  | Oh My Pi | `~/.omp/agent/mcp.json` | `mcpServers` + `type: "stdio"` |
+  | OpenCode | `~/.config/opencode/opencode.json` | `mcp.<name>`：`type:"local"`、`command` 数组、`environment` |
+  | Grok | `~/.grok/config.toml` | `[mcp_servers.deepseek-search]` |
+  | Hermes | `~/.hermes/config.yaml` | `mcp_servers.<name>` |
+  | dsh | `~/.dsh/cordis.patch.yml` | `- insert:` 下挂 `@deepseek-ai/dsh-mcp-client` 实例（`id: deepseek-search-mcp`；写完用 YAML 解析校验，模型配置仍走 settings.yaml，互不影响） |
+  | WorkBuddy | `~/.workbuddy/mcp.json` | `mcpServers.<name>`：`type:"stdio"` + `command`/`args`/`env`。桌面端只认这个文件，且**必须无 BOM**（带 BOM 时它的 `JSON.parse` 会整份失败，日志写「解析…失败，沿用上次结果」）；新导入/改动的条目要在界面里**批准一次**（按 config hash 记信任）才会真正连 |
+  | CodeBuddy | `~/.codebuddy/.mcp.json` | `mcpServers.<name>`，**文件带点**。实测 `codebuddy mcp add-json -s user` 落盘就是这里；`~/.codebuddy/mcp.json`（不带点）CLI 完全不读 |
+- **入口**：卡片行内「写入」= 写入**已接入本 app** 的 Agent（模型配置未接入的自动跳过）；下方 10 个客户端芯片可单独点击写入（绿=已接入、橙=待更新、灰=未写入）。写入前先过安装门禁（见上），通过后才弹「确认写入」；
+  「移除」一次清掉各 Agent 的该条目（保留其它 MCP server）。进入 MCP 卡片视口时自动检测安装状态与各 Agent 写入状态（15s 节流）
 
 ### 配置写入保留策略
 
@@ -183,6 +211,11 @@ canonical 模型表（gist）只记**模型官方规格**；某些网关/渠道�
 ### 日志面板（底部）
 
 - 操作日志实时滚动输出；**拖拽把手调整高度**，把手上 chevron 按钮单击展开到半屏/收起
+- **普通 / 原始 双视图**（把手右上角切换，选择记进配置长期生效）：
+  - **普通**（默认）：把日志翻译成非开发人员也看得懂的话——`读取失败 /x: No such file` → 「文件不存在（该工具可能还没安装，或还没配置过）」、`备份: …` → 「改动前的文件已备份…」、`HTTP 401` → 「密钥无效或已过期」、`Invalid or malformed JSON (line 52, column 3)` → 「配置文件第 52 行附近格式不对（常见是多了或少了逗号）」；npm `notice/warn` 之类噪音直接省掉，路径里的 `$HOME` 缩成 `~`
+  - **原始**：终端风格黑底白字，完整原文，排错与反馈 issue 用
+  - 翻译规则表在 `src/core/log-text.ts`：**一条规则 = id + 正则 + 输出 + 自测样例**，测试会自动跑每条样例；**未命中的行一律原样保留**，所以各工具自己吐的 raw 报错不会被吞掉（宁可露原文，也不猜错）
+- 整块面板**无边框无底卡片**：视觉上只保留日志区本身——普通视图白底、原始视图黑底，顶部把手与页面同底（不再有白边）
 
 ### 调试模式与 MCP
 
@@ -217,9 +250,9 @@ node scripts/axon-mcp.mjs --print-config
 |---|---|
 | ![配置确认](docs/screenshots/confirm.png) | ![备份还原](docs/screenshots/restore.png) |
 
-| 配置编辑器（行号 + 格式校验） |
-|---|
-| ![配置编辑器](docs/screenshots/cfg-editor.png) |
+| 配置编辑器（行号 + 格式校验） | MCP 工具（DeepSeek 联网搜索） |
+|---|---|
+| ![配置编辑器](docs/screenshots/cfg-editor.png) | ![MCP 工具](docs/screenshots/mcp.png) |
 
 ## 使用
 

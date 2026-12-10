@@ -51,6 +51,8 @@ export type AppConfig = {
   claudeProxy?: { enabled: boolean; port: number };
   /** 调试模式:本地只读/受控 HTTP 接口(供 MCP 等工具读取配置、日志与 Agent 状态)。 */
   debug?: { enabled: boolean; port: number };
+  /** 日志面板显示格式:normal=翻译成人话(默认),raw=原始技术日志。 */
+  logView: "normal" | "raw";
 };
 
 /** 本 app 的默认路由名:即使当前改名,它写下的东西仍属本 app(归属判定与残留清理用)。 */
@@ -88,6 +90,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   codexProxy: { enabled: true, port: 17321 },
   claudeProxy: { enabled: false, port: 17322 },
   debug: { enabled: false, port: 17324 },
+  logView: "normal",
 };
 
 function cloneProfile(p: GatewayProfile): GatewayProfile {
@@ -261,6 +264,7 @@ export function migrateAppConfig(parsed: unknown): AppConfig {
       enabled: typeof dbg.enabled === "boolean" ? dbg.enabled : false,
       port: typeof dbg.port === "number" && dbg.port > 0 ? dbg.port : 17324,
     },
+    logView: asString(src.logView) === "raw" ? "raw" : "normal",
   };
   if (active.models) cfg.models = active.models.map((m) => ({ ...m }));
   if (active.codexListed) cfg.codexListed = [...active.codexListed];
@@ -294,5 +298,6 @@ export function serializeAppConfig(cfg: AppConfig): Record<string, unknown> {
   if (remembered.codexProxy) out.codexProxy = { enabled: remembered.codexProxy.enabled, port: remembered.codexProxy.port };
   if (remembered.claudeProxy) out.claudeProxy = { enabled: remembered.claudeProxy.enabled, port: remembered.claudeProxy.port };
   if (remembered.debug) out.debug = { enabled: remembered.debug.enabled, port: remembered.debug.port };
+  out.logView = remembered.logView === "raw" ? "raw" : "normal";
   return out;
 }

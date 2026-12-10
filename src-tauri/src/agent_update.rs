@@ -1708,12 +1708,195 @@ fn run_shell_streaming(app: &AppHandle, script: &str, timeout: Duration) -> Resu
 }
 
 // ---------------------------------------------------------------------------
+// npm 全局包检测 / 安装(MCP 工具 @lphal/deepseek-tool-search)
+//
+// MCP 客户端用 `npx -y <pkg>@<version>` 启动 server;包已全局安装时 npx 直接复用
+// (秒起、离线可用),未安装则首次要下载,容易撞上各客户端的 MCP 启动超时。
+// 这里只做「检测 + 预装/升级」,不参与 MCP 配置写入。
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpmPackageStatus {
+    /// 本机是否有 npm(没有就无从安装)。
+    pub npm: bool,
+    pub installed: bool,
+    pub version: Option<String>,
+    /// 检测来源:npm-global / bun-global / pnpm-global / npm-prefix。
+    pub source: Option<String>,
+    /// npx 缓存里的版本(未全局安装但跑过 npx)。
+    pub cached: Option<String>,
+}
+
+fn home_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+}
+
+/// 读 <dir>/<pkg>/package.json 的 version。
+fn package_version(dir: &Path, package: &str) -> Option<String> {
+    let path = dir.join(package).join("package.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    json.get("version").and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+/// 在若干「node_modules 根」候选里查找已安装版本(支持 glob)。
+fn find_in_node_modules(package: &str, roots: &[&str]) -> Option<(String, String)> {
+    for root in roots {
+        let expanded = expand_tilde(root);
+        let matches: Vec<std::path::PathBuf> = if expanded.contains(['*', '?', '[']) {
+            glob::glob(&expanded).ok()?.flatten().collect()
+        } else {
+            vec![std::path::PathBuf::from(&expanded)]
+        };
+        for dir in matches {
+            if let Some(v) = package_version(&dir, package) {
+                return Some((v, root.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn expand_tilde(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix("~/") {
+        if let Some(home) = home_path() {
+            return home.join(rest).to_string_lossy().to_string();
+        }
+    }
+    p.to_string()
+}
+
+/// 解析 `npm ls -g --depth=0 --json <pkg>` 的版本。
+fn version_from_npm_ls(out: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(out).ok()?;
+    json.get("dependencies")
+        .and_then(|d| d.as_object())
+        .and_then(|d| d.values().next())
+        .and_then(|e| e.get("version"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+#[tauri::command]
+pub async fn npm_package_status(package: String) -> Result<NpmPackageStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let npm_bin = crate::commands::detect_cli("npm".into());
+        let mut version = None;
+        let mut source = None;
+
+        if npm_bin.is_some() {
+            let _g = NPM_LOCK.lock().ok(); // npm 家族串行,防缓存锁竞争
+            if let Ok(out) = run_capture(
+                &[
+                    "npm".to_string(),
+                    "ls".to_string(),
+                    "-g".to_string(),
+                    "--depth=0".to_string(),
+                    "--json".to_string(),
+                    package.clone(),
+                ],
+                Duration::from_secs(20),
+            ) {
+                if let Some(v) = version_from_npm_ls(&out) {
+                    version = Some(v);
+                    source = Some("npm-global".to_string());
+                }
+            }
+        }
+
+        // npm ls 看不到 pnpm/bun 的全局目录,补一轮文件查找
+        if version.is_none() {
+            let roots = [
+                "~/.npm-global/lib/node_modules",
+                "~/.local/share/pnpm/global/*/node_modules",
+                "~/Library/pnpm/global/*/node_modules",
+                "~/.bun/install/global/node_modules",
+                "~/AppData/Local/pnpm/global/*/node_modules",
+            ];
+            if let Some((v, src)) = find_in_node_modules(&package, &roots) {
+                version = Some(v);
+                source = Some(if src.contains("bun") { "bun-global".into() } else { "pnpm-global".into() });
+            }
+        }
+
+        // npx 缓存:未全局安装也能看出「跑过」
+        let cached = find_in_node_modules(
+            &package,
+            &["~/.npm/_npx/*/node_modules", "~/AppData/Local/npm-cache/_npx/*/node_modules"],
+        )
+        .map(|(v, _)| v);
+
+        Ok(NpmPackageStatus {
+            npm: npm_bin.is_some(),
+            installed: version.is_some(),
+            version,
+            source,
+            cached,
+        })
+    })
+    .await
+    .map_err(|e| format!("检测任务失败: {}", e))?
+}
+
+/// 全局安装/升级到指定版本(version 为空 = 该包的最新版)。日志走 agent-update-log。
+#[tauri::command]
+pub async fn npm_package_install(app: AppHandle, package: String, version: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let spec = match version {
+            Some(v) if !v.trim().is_empty() => format!("{}@{}", package, v.trim()),
+            _ => package.clone(),
+        };
+        let (bin, args) = if crate::commands::detect_cli("npm".into()).is_some() {
+            ("npm", vec!["install", "-g", spec.as_str()])
+        } else if crate::commands::detect_cli("pnpm".into()).is_some() {
+            ("pnpm", vec!["add", "-g", spec.as_str()])
+        } else if crate::commands::detect_cli("bun".into()).is_some() {
+            ("bun", vec!["add", "-g", spec.as_str()])
+        } else {
+            return Err("未检测到 npm / pnpm / bun:请先安装 Node.js(需要 ≥ 20.19)".to_string());
+        };
+        let cmd: Vec<String> = std::iter::once(bin.to_string())
+            .chain(args.into_iter().map(|s| s.to_string()))
+            .collect();
+        let _g = NPM_LOCK.lock().ok();
+        emit_log(&app, format!("$ {}", cmd.join(" ")));
+        match run_streaming(&app, &cmd, Duration::from_secs(600)) {
+            Ok(0) => {
+                emit_log(&app, format!("✔ {} 安装完成", spec));
+                Ok(())
+            }
+            Ok(code) => Err(format!("安装失败(退出码 {})", code)),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| format!("安装任务失败: {}", e))?
+}
+
+// ---------------------------------------------------------------------------
 // 单测
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npm_ls_version_parsing() {
+        // 已安装:npm ls -g --depth=0 --json <pkg> 的形状
+        assert_eq!(
+            version_from_npm_ls(
+                r#"{"dependencies":{"@lphal/deepseek-tool-search":{"version":"0.2.2-rc.2"}}}"#
+            ),
+            Some("0.2.2-rc.2".to_string())
+        );
+        // 未安装:只有 name 字段(实测 npm 10 的返回)
+        assert_eq!(version_from_npm_ls(r#"{"name":"lib"}"#), None);
+        assert_eq!(version_from_npm_ls("not json"), None);
+    }
 
     fn det_for(def: &'static AgentDef, real: &str) -> Detected {
         let (manager, manager_target, node_root, brew_cask) = classify(real);

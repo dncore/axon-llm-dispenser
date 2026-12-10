@@ -9,6 +9,9 @@ export function escapeRegExp(s: string): string {
  * opencode.json 里写注释或尾逗号,严格 JSON.parse 会直接失败。
  */
 export function parseJsonc<T = unknown>(text: string): T {
+  // Windows 编辑器/PowerShell 会写出 UTF-8 BOM,JSON.parse 遇到 BOM 直接抛错
+  // (WorkBuddy 的 mcp.json 就是这样整份失效的),这里统一剥掉。
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   let out = "";
   let i = 0;
   const n = text.length;
@@ -59,6 +62,31 @@ export function parseJsonc<T = unknown>(text: string): T {
     i++;
   }
   return JSON.parse(out) as T;
+}
+
+/**
+ * JSON 文件的「严格程度」:
+ * - strict:JSON.parse 直接过(Claude Code 这类客户端只认这个);
+ * - jsonc :带注释/尾逗号,只有容错解析器能读 —— 客户端会**整份跳过**;
+ * - broken:连容错解析也失败;
+ * - empty :空文件/不存在。
+ */
+export type JsonStrictness = "empty" | "strict" | "jsonc" | "broken";
+
+export function jsonStrictness(text: string): JsonStrictness {
+  if (!text.trim()) return "empty";
+  try {
+    JSON.parse(text);
+    return "strict";
+  } catch {
+    // 继续按 JSONC 再试一次
+  }
+  try {
+    parseJsonc(text);
+    return "jsonc";
+  } catch {
+    return "broken";
+  }
 }
 
 /** 时间戳(用于备份文件名)。 */

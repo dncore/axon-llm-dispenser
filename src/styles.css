@@ -224,6 +224,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden; /* 工具行用 -8px 外边距铺满悬停区:纵向滚动出现时不带出横向滚动条 */
   scrollbar-gutter: stable;
   padding-right: 4px;
 }
@@ -721,30 +722,42 @@ button:focus:not(:focus-visible) { outline: none; }
 .log-error { color: var(--danger); }
 .log-info { color: var(--text-2); }
 
-/* 底部日志面板:右列内、工具卡片下方;默认约 3 行,上边缘可拖拽调高 */
+/* 底部日志面板:右列内、工具卡片下方;默认约 3 行,上边缘可拖拽调高。
+   卡片本身不画底/不画边——视觉上只保留日志区,顶部手柄与页面同底 */
 .footer {
   flex-shrink: 0;
   height: 128px; /* 兜底默认值,启动时由 JS 按实际行高重算;拖拽/展开时由 JS 覆盖 */
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-1);
-  padding: 0 10px 10px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
   overflow: hidden;
 }
-/* 外层已是卡片,日志区不再叠一层边框 */
-.footer .output { border-color: transparent; }
 .footer-handle {
+  position: relative; /* 右上角「普通/原始」切换绝对定位在里面 */
   flex-shrink: 0;
   height: 24px;
   cursor: ns-resize;
   display: flex;
   align-items: center;
   justify-content: center; /* chevron 按钮居中,两侧仍是拖拽区 */
+  background: transparent;
 }
-.footer-handle:hover { background: var(--border); }
+/* MCP 卡片与日志面板之间不留缝(.col 的 16px gap 用负外边距抵掉):
+   日志面板无底无边,和上面的卡片贴在一起看才是一块 */
+#footer { margin-top: -16px; }
+
+/* 日志区:整张卡片唯一的视觉层,四边贴到列宽。
+   普通视图用白底——页面是暖灰,白底不用边框也能看出边界 */
+.footer .output {
+  margin: 0;
+  padding: 6px 10px;
+  border: none;
+  border-radius: var(--radius);
+  background: var(--card);
+}
 body.footer-dragging { user-select: none; cursor: ns-resize; }
 /* 把手上的展开/收起按钮:无边框小 chevron */
 .btn-expand {
@@ -762,7 +775,7 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 }
 .btn-expand:hover { background: var(--surface-hover); color: var(--text); }
 .btn-expand .btn-icon { width: 12px; height: 12px; }
-.footer .output { margin: 6px max(20px, calc((100% - 1280px) / 2 + 20px)) 12px; }
+
 
 /* 还原弹窗 */
 .modal-overlay {
@@ -914,6 +927,8 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 .status-summary-line { font-size: 12px; color: var(--muted); display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 6px; }
 .status-summary-line code { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; min-width: 0; }
 .status-summary-label { white-space: nowrap; }
+.status-summary-warn { color: var(--warn-ink); }
+.status-summary-warn .status-summary-label { color: var(--warn-ink); }
 .status-rows { display: flex; flex-direction: column; gap: 1px; }
 .status-row {
   display: grid;
@@ -1326,3 +1341,116 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   MCP 工具卡片:右列工具列表下方固定一行(高度随内容),不参与工具卡片的弹性伸缩
+   --------------------------------------------------------------------------- */
+#mcp-card {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: 8px 18px 10px;
+}
+#mcp-card > .card-body.mcp-body { overflow: visible; padding-right: 0; }
+/* 紧凑标题:这张卡只在右列占一条,高度要让给工具列表 */
+#mcp-card h2 { margin: 0 0 2px; min-height: 22px; }
+.mcp-row { display: flex; flex-direction: column; gap: 4px; }
+.mcp-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-actions { display: flex; align-items: center; gap: 4px; }
+.mcp-pkg { font-size: 12px; color: var(--muted); }
+.mcp-desc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+}
+/* 行内文字按钮(「接口文档」这类轻链接) */
+.btn-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-link:hover { color: var(--accent-hover); text-decoration: underline; }
+.btn-link:focus-visible { box-shadow: var(--focus-ring); outline: none; border-radius: var(--radius-control); }
+
+/* 各 Agent 的 MCP 写入状态:绿=一致,橙=待更新,灰=未写入(点击即写入该 Agent) */
+.mcp-agents { display: flex; flex-wrap: wrap; gap: 5px; }
+.mcp-chip {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--meta-text);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mcp-chip:hover { background: var(--surface-hover); color: var(--text-2); }
+.mcp-chip:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.mcp-chip.ok { color: var(--ok); border-color: var(--ok-soft); background: var(--ok-soft); }
+.mcp-chip.stale { color: var(--warn-ink); border-color: var(--warn-soft); background: var(--warn-soft); }
+.mcp-chip.checking { color: var(--accent); border-color: var(--accent-soft); background: var(--accent-soft); animation: agent-pulse 1.2s ease-in-out infinite; }
+.mcp-chip.missing { color: var(--meta-text); }
+
+/* 宽版 tooltip(长说明):定宽换行,图标与首行对齐 */
+.tip-popup.tip-wide {
+  width: min(420px, calc(100vw - 24px));
+  white-space: normal;
+  line-height: 1.55;
+}
+.tip-popup.tip-wide .tip-row { align-items: flex-start; }
+.tip-popup.tip-wide .tip-row .btn-icon { margin-top: 2px; }
+
+/* ---------------------------------------------------------------------------
+   日志视图:普通(人话)/ 原始(终端风格);切换按钮在手柄右上角
+   --------------------------------------------------------------------------- */
+.log-view {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(0, 0, 0, 0.05);
+  border-radius: var(--radius-pill);
+}
+.log-view-btn {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+}
+.log-view-btn:hover { color: var(--text-2); }
+.log-view-btn.active { background: var(--card); color: var(--text-2); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.log-view-btn:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+
+/* 普通视图:等宽字体换成正文体,一条日志 = 标题 + 若干条人话 */
+.log-block.log-normal { font-family: var(--font-sans); font-size: 12px; white-space: normal; word-break: normal; }
+.log-normal-title { font-weight: 600; color: var(--text-2); margin-bottom: 2px; }
+.log-normal-items { margin: 0; padding-left: 16px; color: var(--text-2); }
+.log-normal-items li { margin: 1px 0; }
+.log-block.tone-error .log-normal-title { color: var(--danger); }
+.log-block.tone-warn .log-normal-title { color: var(--warn-ink); }
+
+/* 原始视图:终端黑底白字(排错用),仍然是完整原文 */
+.footer .output.raw {
+  background: #1c1b19;
+  color: #e9e6e1;
+}
+.footer .output.raw .log-block { border-bottom-color: rgba(255, 255, 255, 0.12); }
+.footer .output.raw .log-info { color: #e9e6e1; }
+.footer .output.raw .log-error { color: #ff9d90; }
+.footer .output.raw .log-empty { color: #a09a92; }

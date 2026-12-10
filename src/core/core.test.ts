@@ -6,6 +6,8 @@ import { patchReasonixProvider, patchReasonixServeAuth } from "./reasonix";
 import { patchDshProvider, patchDshDefaultModel, removeDshOtherProviders, upsertDshCredentialYaml } from "./dsh";
 import { chatCompletionsUrl, deriveBuddyReasoning, parseBuddyStatus, patchBuddyModelList, patchBuddyModels } from "./buddy";
 import { parseHermesStatus, patchHermesConfig, patchHermesModelList } from "./hermes";
+import { jsonStrictness } from "./util";
+import { applyClaudeJsonStrictness, type AgentConfigCheck } from "./agent-config";
 
 describe("deriveKeyRef", () => {
   it("大写并去非法字符,追加 _API_KEY", () => {
@@ -2146,5 +2148,46 @@ describe("Hermes 空值内联写法(全新安装的官方哨兵)", () => {
 
   it("真有内容的内联写法仍然报错(不猜着改)", () => {
     expect(() => patchHermesConfig(["providers: { a: 1 }", ""].join("\n"), input)).toThrow(/内联写法/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// JSON 严格程度(Claude Code 只认严格 JSON)
+// ---------------------------------------------------------------------------
+
+describe("jsonStrictness", () => {
+  it("区分 空/严格/JSONC/坏文件", () => {
+    expect(jsonStrictness("")).toBe("empty");
+    expect(jsonStrictness('{"a":1}')).toBe("strict");
+    // 尾逗号:实测 Claude Code 2.1.340 会整份跳过 settings.json
+    expect(jsonStrictness('{"a":1,}')).toBe("jsonc");
+    expect(jsonStrictness('{ // note\n "a": 1 }')).toBe("jsonc");
+    expect(jsonStrictness('{"a":')).toBe("broken");
+  });
+
+  it("含尾逗号的 settings 被判为 jsonc,不是 strict", () => {
+    const text = JSON.stringify({ env: { A: "1" } }).replace("}", ",\n}");
+    expect(jsonStrictness(text)).toBe("jsonc");
+  });
+});
+
+describe("applyClaudeJsonStrictness", () => {
+  const ok: AgentConfigCheck = { state: "ok", baseUrl: "http://gw", expectedBaseUrl: "http://gw", keyMatches: true };
+
+  it("jsonc → stale + 提示重写", () => {
+    const r = applyClaudeJsonStrictness(ok, "jsonc");
+    expect(r.state).toBe("stale");
+    expect(r.note).toContain("整份跳过");
+  });
+
+  it("broken → 保留状态但带提示", () => {
+    const r = applyClaudeJsonStrictness({ ...ok, state: "missing" }, "broken");
+    expect(r.state).toBe("missing");
+    expect(r.note).toContain("不是合法 JSON");
+  });
+
+  it("strict/empty 不改动", () => {
+    expect(applyClaudeJsonStrictness(ok, "strict")).toEqual(ok);
+    expect(applyClaudeJsonStrictness(ok, "empty")).toEqual(ok);
   });
 });

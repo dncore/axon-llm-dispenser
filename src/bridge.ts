@@ -111,6 +111,37 @@ export function piExtensionsUpdate(piPath: string): Promise<void> {
   return invoke("pi_extensions_update", { piPath });
 }
 
+// ---------------------------------------------------------------------------
+// MCP 工具包(npm 全局检测/预装)与平台工具端点探测
+// ---------------------------------------------------------------------------
+
+export type NpmPackageStatus = {
+  /** 本机是否有 npm。 */
+  npm: boolean;
+  installed: boolean;
+  version: string | null;
+  /** npm-global / bun-global / pnpm-global。 */
+  source: string | null;
+  /** npx 缓存里的版本(未全局安装但跑过 npx)。 */
+  cached: string | null;
+};
+
+export function npmPackageStatus(pkg: string): Promise<NpmPackageStatus> {
+  return invoke<NpmPackageStatus>("npm_package_status", { package: pkg });
+}
+
+/** 全局安装/升级到指定版本;日志经 agent-update-log 事件实时推送。 */
+export function npmPackageInstall(pkg: string, version: string | null): Promise<void> {
+  return invoke("npm_package_install", { package: pkg, version });
+}
+
+export type ToolsProbe = { ok: boolean; status: number; message: string; sample: string | null };
+
+/** POST {base}/search 探测网关的网页搜索端点(HTTP 错误码照常返回,不抛错)。 */
+export function probeToolsEndpoint(base: string, apiKey: string): Promise<ToolsProbe> {
+  return invoke<ToolsProbe>("probe_tools_endpoint", { base, apiKey });
+}
+
 /** 订阅升级/安装日志流;返回取消订阅函数(浏览器环境无事件时为空实现)。 */
 export async function onAgentUpdateLog(cb: (line: string) => void): Promise<() => void> {
   try {

@@ -1,7 +1,7 @@
 // 配置一致性检测:从各 agent 官方配置文件里提取本 app 写入的 provider 的
 // baseUrl / apiKey,与当前网关配置比对。纯函数,不做文件 I/O。
 
-import { escapeRegExp, findKeyInRegion, lineAfter, blockBodyEnd, parseJsonc, unquoteYaml } from "./util";
+import { escapeRegExp, findKeyInRegion, lineAfter, blockBodyEnd, parseJsonc, unquoteYaml, type JsonStrictness } from "./util";
 import { locateProviderBlock } from "./dsh";
 
 export type FoundProvider = { baseUrl: string | null; apiKey: string | null };
@@ -9,6 +9,8 @@ export type FoundProvider = { baseUrl: string | null; apiKey: string | null };
 export type AgentConfigCheck = {
   /** ok=baseUrl 与 Key 完全一致;stale=provider 存在但 baseUrl/Key 不一致;missing=未找到 provider。 */
   state: "ok" | "stale" | "missing";
+  /** 给用户看的一句额外说明(如 Claude 的 settings.json 不是严格 JSON)。 */
+  note?: string;
   /** 配置文件里检测到的 baseUrl(展示用)。 */
   baseUrl: string | null;
   /** 按当前网关配置(含 Codex 代理开关)推导出的期望 baseUrl(展示用)。 */
@@ -30,6 +32,26 @@ export function compareAgentConfig(want: { baseUrl: string; apiKey: string }, fo
   const keyMatches = found.apiKey !== null && found.apiKey === want.apiKey;
   const ok = normUrl(found.baseUrl) === normUrl(want.baseUrl) && keyMatches;
   return { state: ok ? "ok" : "stale", baseUrl: found.baseUrl, expectedBaseUrl, keyMatches };
+}
+
+/**
+ * Claude Code 只读严格 JSON:`settings.json` 只要有一个尾逗号或注释,整份设置会被跳过
+ * (实测 2.1.340:报 "Invalid or malformed JSON (line N, column M)")。
+ * 所以本 app 的容错解析结果必须再按严格程度降级,否则会出现「Axon 说已接入、Claude 起不来」。
+ */
+export function applyClaudeJsonStrictness(check: AgentConfigCheck, strictness: JsonStrictness): AgentConfigCheck {
+  if (strictness === "jsonc") {
+    return {
+      ...check,
+      state: "stale",
+      note: "settings.json 含尾逗号、注释或 BOM 头:Claude Code 会整份跳过;点「配置」会按严格 JSON 重写",
+    };
+  }
+  if (strictness === "broken") {
+    // 解析不出 provider 时本来就会是 missing;只补一句原因,别谎称「待更新」
+    return { ...check, note: "settings.json 不是合法 JSON:Claude Code 会整份跳过,请先修正语法" };
+  }
+  return check;
 }
 
 /** 从 YAML 块体文本抓取标量。 */

@@ -3,7 +3,7 @@
 import * as bridge from "./bridge";
 import { AGENT_CLIS } from "./core/agents";
 import { buildResolvedModels, deriveKeyRef, gatewayOverlayFor, gatewayThinkingDisabled, isDeepseekModel, type ResolvedModel } from "./core/models";
-import { escapeRegExp, generateToken, maskToken, parseJsonc, timestamp } from "./core/util";
+import { escapeRegExp, generateToken, jsonStrictness, maskToken, parseJsonc, timestamp, type JsonStrictness } from "./core/util";
 import { BACKUP_KEEP_AUTO, pickStaleAutoBackups } from "./core/backup";
 import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, codexCatalogPlan, removeModelProviderSections, parseCodexStatus, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT, CODX_MAX_LISTED_MODELS, type CodexListedPlan } from "./core/codex";
 import { patchReasonixProvider, patchReasonixModels, patchReasonixServeAuth, parseReasonixStatus } from "./core/reasonix";
@@ -16,6 +16,20 @@ import { modelsFromBuddyModels, modelsFromClaudeSettings, modelsFromCodexCatalog
 import { patchOmpModelsYml, patchOmpModelsList, patchOmpConfigYml, parseOmpStatus, ompBaseUrl } from "./core/omp";
 import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
+  MCP_DEEPSEEK_PACKAGE,
+  MCP_DEEPSEEK_SERVER,
+  MCP_DEEPSEEK_VERSION,
+  checkMcpEntry,
+  deepseekSpec,
+  patchMcp,
+  readMcpEntry,
+  removeMcpEntry,
+  toolBaseCandidates,
+  type McpEntryCheck,
+  type McpFormat,
+  type McpServerSpec,
+} from "./core/mcp";
+import {
   compareAgentConfig,
   normUrl,
   extractClaudeProvider,
@@ -26,6 +40,7 @@ import {
   extractPiProvider,
   extractReasonixProvider,
   extractOpenCodeProvider,
+  applyClaudeJsonStrictness,
   type AgentConfigCheck,
 } from "./core/agent-config";
 
@@ -132,10 +147,14 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
   const ompH = await bridge.joinPath(home, ".omp", "agent");
   const wantUrl = await expectedBaseUrlFor(tool, cfg);
   let found;
+  let claudeStrict: JsonStrictness | null = null;
   switch (tool) {
     case "claude": {
       const settingsPath = await bridge.joinPath(claudeH, "settings.json");
-      found = extractClaudeProvider(await bridge.readFileOrEmpty(settingsPath));
+      const settingsText = await bridge.readFileOrEmpty(settingsPath);
+      found = extractClaudeProvider(settingsText);
+      // Claude Code 只认严格 JSON:容错解析能读 ≠ Claude 能读
+      claudeStrict = jsonStrictness(settingsText);
       break;
     }
     case "codex": {
@@ -203,7 +222,8 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
     default:
       return { state: "missing", baseUrl: null, expectedBaseUrl: null, keyMatches: false };
   }
-  return compareAgentConfig({ baseUrl: wantUrl, apiKey: cfg.apiKey }, found);
+  const check = compareAgentConfig({ baseUrl: wantUrl, apiKey: cfg.apiKey }, found);
+  return tool === "claude" && claudeStrict ? applyClaudeJsonStrictness(check, claudeStrict) : check;
 }
 
 type InventorySources = {
@@ -1005,6 +1025,9 @@ export async function configureClaude(cfg: bridge.AppConfig, roles: ClaudeRoleSe
     `settings.json: ${written ? written.path : "无变化,未写入"}`,
     `  ${patched.changes.join(", ") || "无变化"}`,
     `Anthropic 端点: ${anthropicBaseUrl}`,
+    ...(written && jsonStrictness(originalJson) === "jsonc"
+      ? ["  原文件含尾逗号或注释,已按严格 JSON 重写(否则 Claude Code 会整份跳过)"]
+      : []),
   ];
   const backupNote = backupLine(written);
   if (backupNote) lines.push(backupNote);
@@ -1019,6 +1042,7 @@ export async function claudeStatus(): Promise<string[]> {
   return [
     `Claude 配置: ${settingsPath}`,
     `settings.json: ${s.settingsExists ? "存在" : "缺失"}`,
+    `  JSON 格式: ${JSON_STRICTNESS_LABEL[jsonStrictness(await bridge.readFileOrEmpty(settingsPath))]}`,
     `ANTHROPIC_BASE_URL: ${s.baseUrl ?? "(未设置)"}`,
     `ANTHROPIC_AUTH_TOKEN: ${s.authTokenSet ? "已设置" : "未设置"}`,
     `ANTHROPIC_MODEL: ${s.model ?? "(未设置)"}`,
@@ -1400,6 +1424,205 @@ export async function planRefreshHermes(cfg: bridge.AppConfig, modelIds: string[
       return [`config.yaml 已更新(${written.path})${backupSuffix(written)}`];
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// MCP 工具:@lphal/deepseek-tool-search → 各 Agent 的 MCP 配置文件
+// ---------------------------------------------------------------------------
+
+/** settings.json 解析结果的展示文案(Claude Code 只认严格 JSON)。 */
+export const JSON_STRICTNESS_LABEL: Record<JsonStrictness, string> = {
+  empty: "缺失/空文件",
+  strict: "严格 JSON(可被 Claude Code 读取)",
+  jsonc: "含尾逗号或注释 —— Claude Code 会整份跳过,点「配置」重写",
+  broken: "不是合法 JSON —— Claude Code 会整份跳过,请先修正",
+};
+
+export type McpTarget = McpFormat;
+
+/** 支持写入 MCP 的客户端(dsh 走 cordis.patch.yml 的 insert 补丁,与模型写入互不影响)。 */
+export const MCP_TARGETS: { tool: McpTarget; label: string }[] = [
+  { tool: "codex", label: "Codex" },
+  { tool: "claude", label: "Claude Code" },
+  { tool: "pi", label: "Pi agent" },
+  { tool: "omp", label: "Oh My Pi" },
+  { tool: "opencode", label: "OpenCode" },
+  { tool: "grok", label: "Grok" },
+  { tool: "hermes", label: "Hermes" },
+  { tool: "dsh", label: "dsh" },
+  { tool: "workbuddy", label: "WorkBuddy" },
+  { tool: "codebuddy", label: "CodeBuddy" },
+];
+
+async function mcpFilePath(tool: McpTarget): Promise<string> {
+  const home = await bridge.homeDir();
+  switch (tool) {
+    case "codex":
+      return await bridge.joinPath(await bridge.codexHome(), "config.toml");
+    case "grok":
+      return await bridge.joinPath(await bridge.grokHome(), "config.toml");
+    // Claude Code 的 MCP 不在 settings.json:user scope 存在 ~/.claude.json 顶层 mcpServers
+    case "claude":
+      return await bridge.joinPath(home, ".claude.json");
+    case "pi":
+      return await bridge.joinPath(home, ".pi", "agent", "mcp.json");
+    case "omp":
+      return await bridge.joinPath(home, ".omp", "agent", "mcp.json");
+    case "opencode":
+      return await bridge.joinPath(await bridge.opencodeHome(), "opencode.json");
+    case "hermes":
+      return await bridge.joinPath(await bridge.hermesHome(), "config.yaml");
+    // dsh 没有原生 MCP 配置文件:MCP 实例走官方组合层(cordis.patch.yml 的 - insert:)
+    case "dsh":
+      return await bridge.joinPath(await bridge.dshHome(), "cordis.patch.yml");
+    // WorkBuddy 桌面端读 ~/.workbuddy/mcp.json;CodeBuddy CLI 的用户级 MCP 是带点的
+    // ~/.codebuddy/.mcp.json(实测 `codebuddy mcp add-json -s user` 就写这里),两者差一个点。
+    case "workbuddy":
+      return await bridge.joinPath(home, ".workbuddy", "mcp.json");
+    case "codebuddy":
+      return await bridge.joinPath(home, ".codebuddy", ".mcp.json");
+  }
+}
+
+function mcpWant(cfg: bridge.AppConfig, toolsBase: string): McpServerSpec {
+  return deepseekSpec({ apiKey: cfg.apiKey, toolsBase, name: MCP_DEEPSEEK_SERVER });
+}
+
+/** 探测网关的 /tools 端点:按候选顺序试,404 继续下一个,401/402/429 视为「端点存在」。 */
+export async function probeMcpGateway(
+  cfg: bridge.AppConfig,
+): Promise<{ base: string; ok: boolean; note: string }> {
+  const candidates = toolBaseCandidates(cfg.baseUrl);
+  if (candidates.length === 0) throw new Error("当前连接没有 Base URL,无法推导工具端点");
+  if (!cfg.apiKey) throw new Error("当前连接缺少 API Key");
+  const tried: string[] = [];
+  let lastError = "";
+  for (const base of candidates) {
+    tried.push(base);
+    let r: bridge.ToolsProbe;
+    try {
+      r = await bridge.probeToolsEndpoint(base, cfg.apiKey);
+    } catch (e) {
+      // 网络层失败(内网不可达/证书/DNS):换下一个候选,不要中断写入流程
+      lastError = e instanceof Error ? e.message : String(e);
+      continue;
+    }
+    if (r.ok) return { base, ok: true, note: `端点可用${r.sample ? `(${r.sample})` : ""}` };
+    if (r.status !== 404) {
+      // 结果不是 404:说明路径存在,只是鉴权/额度/限流问题;按该路径继续写,交由 Agent 侧报错
+      return { base, ok: false, note: `HTTP ${r.status}${r.message ? `: ${r.message}` : ""}` };
+    }
+  }
+  return {
+    base: candidates[0],
+    ok: false,
+    note: lastError ? `探测失败: ${lastError}(已试 ${tried.join("、")})` : `所有候选端点都返回 404(已试 ${tried.join("、")})`,
+  };
+}
+
+/** 读取某 Agent 的 MCP 接入状态(不探测网络,只比对文件)。 */
+export async function detectMcp(tool: McpTarget, cfg: bridge.AppConfig): Promise<McpEntryCheck> {
+  const bases = toolBaseCandidates(cfg.baseUrl);
+  const want = mcpWant(cfg, bases[0] ?? "");
+  const text = await bridge.readFileOrEmpty(await mcpFilePath(tool));
+  const check = checkMcpEntry(readMcpEntry(text, MCP_DEEPSEEK_SERVER, tool), want, bases);
+  // ~/.claude.json 是 Claude Code 的状态文件,它只认严格 JSON:容错解析读得到 ≠ Claude 读得到
+  if (tool === "claude") {
+    const st = jsonStrictness(text);
+    if (st === "jsonc" || st === "broken") {
+      return {
+        ...check,
+        state: check.state === "ok" ? "stale" : check.state,
+        detail: `${check.detail};~/.claude.json 不是严格 JSON,Claude Code 会整份跳过`,
+      };
+    }
+  }
+  return check;
+}
+
+/** 写入单个 Agent。base 由调用方统一探测后传入,避免批量写入时重复探测。 */
+export async function configureMcp(tool: McpTarget, cfg: bridge.AppConfig, base: string): Promise<FlowResult> {
+  const label = MCP_TARGETS.find((t) => t.tool === tool)?.label ?? tool;
+  if (!cfg.baseUrl || !cfg.apiKey) throw new Error("先完成网关连接(Base URL + API Key),MCP 凭据沿用当前连接");
+  const path = await mcpFilePath(tool);
+  const original = await bridge.readFileOrEmpty(path);
+  const spec = mcpWant(cfg, base);
+  // 文件里写的可能是候选里的另一条(如 /v1/tools 别名):命中任一候选就算一致,避免每次重写
+  const bases = toolBaseCandidates(cfg.baseUrl);
+  const now = checkMcpEntry(readMcpEntry(original, MCP_DEEPSEEK_SERVER, tool), spec, bases.includes(base) ? bases : [base, ...bases]);
+  if (now.state === "ok") return { changes: [], lines: [`${label}: 已是最新,未写入(${path})`] };
+
+  const patched = patchMcp(original, spec, tool);
+  const written = await bridge.writeWithBackup(path, patched.text);
+  return {
+    changes: patched.changes,
+    lines: [
+      `${label}: ${path}`,
+      `  ${patched.changes.join(", ") || "无变化"}`,
+      `  ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION} · 端点 ${spec.env.DEEPSEEK_FETCH_API_BASE_URL} · 复用当前连接 Key`,
+      // Claude Code 把 MCP 存在状态文件 ~/.claude.json:运行中的实例退出时会回写内存副本
+      ...(tool === "claude" ? ["  提示:Claude Code 正在运行的话,退出时可能覆盖该文件;写完请重启该会话"] : []),
+      ...(backupLine(written) ? [backupLine(written)!] : []),
+    ],
+  };
+}
+
+/** 批量写入:onlyConfigured=true 时跳过「模型配置未接入」的 Agent,避免脏化未用的工具。 */
+export async function configureMcpAll(
+  cfg: bridge.AppConfig,
+  onlyConfigured = true,
+): Promise<FlowResult & { base: string; probeOk: boolean; probeNote: string }> {
+  const probe = await probeMcpGateway(cfg);
+  const changes: string[] = [];
+  const lines: string[] = [`工具端点: ${probe.base} —— ${probe.note}`];
+  if (!probe.ok) lines.push("  ⚠ 端点探测未通过:仍按该地址写入,请到 Agent 里确认 web_search 是否可用");
+  for (const { tool, label } of MCP_TARGETS) {
+    if (onlyConfigured) {
+      const st = await detectAgentConfig(tool, cfg).catch(() => null);
+      if (!st || st.state === "missing") {
+        lines.push(`${label}: 跳过(模型配置未接入本 app)`);
+        continue;
+      }
+    }
+    try {
+      const r = await configureMcp(tool, cfg, probe.base);
+      changes.push(...r.changes);
+      lines.push(...r.lines);
+    } catch (e) {
+      lines.push(`${label}: 失败 —— ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { changes, lines, base: probe.base, probeOk: probe.ok, probeNote: probe.note };
+}
+
+/** 从单个 Agent 移除本工具写入的 MCP 条目(非本工具写入的同名条目同样会被识别,按名字删除)。 */
+export async function removeMcp(tool: McpTarget): Promise<FlowResult> {
+  const path = await mcpFilePath(tool);
+  const original = await bridge.readFileOrEmpty(path);
+  if (!original.trim()) return { changes: [], lines: [`${tool}: 文件不存在,无需移除`] };
+  const removed = removeMcpEntry(original, MCP_DEEPSEEK_SERVER, tool);
+  if (removed.text === original) return { changes: [], lines: [`${tool}: 未写入过,跳过`] };
+  const written = await bridge.writeWithBackup(path, removed.text);
+  const label = MCP_TARGETS.find((t) => t.tool === tool)?.label ?? tool;
+  return {
+    changes: removed.changes,
+    lines: [`${label}: ${removed.changes.join(", ")}(保留其它 MCP server)`, ...(backupLine(written) ? [backupLine(written)!] : [])],
+  };
+}
+
+export async function removeMcpAll(): Promise<FlowResult> {
+  const changes: string[] = [];
+  const lines: string[] = [];
+  for (const { tool } of MCP_TARGETS) {
+    try {
+      const r = await removeMcp(tool);
+      changes.push(...r.changes);
+      lines.push(...r.lines);
+    } catch (e) {
+      lines.push(`${tool}: 失败 —— ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { changes, lines };
 }
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@ import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
 import { maskToken, parseJsonc } from "./core/util";
+import { MCP_DEEPSEEK_DOC_URL, MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_SERVER, MCP_DEEPSEEK_VERSION } from "./core/mcp";
+import { humanizeBlock } from "./core/log-text";
 import { parse as parseToml } from "smol-toml";
 import { parseDocument as parseYamlDocument } from "yaml";
 import type { AgentInventory, ProviderEntry } from "./core/provider-inventory";
@@ -65,14 +67,82 @@ let config: bridge.AppConfig = appcfg.cloneConfig(bridge.DEFAULT_CONFIG);
 // 输出面板
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 日志面板:普通(翻译成人话)/ 原始(技术日志)双视图
+// 历史保留在内存里,切换视图时整体重渲染;规则表见 core/log-text.ts。
+// ---------------------------------------------------------------------------
+
+type LogEntry = { kind: "info" | "error"; lines: string[] };
+const logEntries: LogEntry[] = [];
+const LOG_ENTRY_MAX = 300;
+let logHome = ""; // 启动后从 homeDir 补上,用于把 /Users/xxx 缩成 ~
+
+function renderLogEntry(entry: LogEntry): El | null {
+  if (config.logView === "raw") {
+    const block = h("div", { class: `log-block log-${entry.kind}` });
+    for (const line of entry.lines) block.append(h("div", {}, [line]));
+    return block;
+  }
+  const human = humanizeBlock(entry.kind, entry.lines, { home: logHome });
+  if (human.items.length === 0 && !human.title) return null; // 纯噪音块:普通视图不显示
+  const block = h("div", { class: `log-block log-normal tone-${human.tone}` });
+  if (human.title) block.append(h("div", { class: "log-normal-title" }, [human.title]));
+  if (human.items.length > 0) {
+    const ul = h("ul", { class: "log-normal-items" });
+    for (const item of human.items) ul.append(h("li", {}, [item]));
+    block.append(ul);
+  }
+  return block;
+}
+
+function syncLogViewButtons(): void {
+  const view = config.logView === "raw" ? "raw" : "normal";
+  document.querySelectorAll<HTMLElement>("#log-view .log-view-btn").forEach((b) => {
+    const active = b.dataset.view === view;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+}
+
+/** 整体重渲染(切换视图 / 超上限 / 启动恢复)。 */
+function renderLogAll(): void {
+  const out = $("output");
+  if (!out) return;
+  out.classList.toggle("raw", config.logView === "raw");
+  out.replaceChildren();
+  if (logEntries.length === 0) {
+    out.append(h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]));
+  } else {
+    for (const entry of logEntries) {
+      const el = renderLogEntry(entry);
+      if (el) out.append(el);
+    }
+  }
+  out.scrollTop = 0;
+  syncLogViewButtons();
+}
+
 function log(lines: string[], kind: "info" | "error" = "info"): void {
+  const entry: LogEntry = { kind, lines };
+  logEntries.unshift(entry);
   const out = $("output");
   out.querySelector(".log-empty")?.remove(); // 有日志后隐藏空提示
-  const block = h("div", { class: `log-block log-${kind}` });
-  for (const line of lines) block.append(h("div", {}, [line]));
-  out.prepend(block);
+  const el = renderLogEntry(entry);
+  if (el) out.prepend(el);
+  if (logEntries.length > LOG_ENTRY_MAX) {
+    logEntries.pop();
+    renderLogAll(); // 仅在裁剪时整体重排;平时增量插入
+  }
   out.scrollTop = 0;
   if (debugOn) void bridge.debugPushLog(lines).catch(() => {});
+}
+
+/** 切换日志视图并落盘(长期记忆)。 */
+async function setLogView(view: "normal" | "raw"): Promise<void> {
+  if ((config.logView ?? "normal") === view) return;
+  config.logView = view;
+  renderLogAll();
+  await persistConfig().catch(() => {});
 }
 
 function notify(msg: string, kind: "info" | "error" = "info"): void {
@@ -208,9 +278,14 @@ function build(): void {
       h("div", { class: "col col-models" }, [modelsCard]),
       h("div", { class: "col col-right" }, [
         toolsCard,
+        mcpCard(),
         h("footer", { id: "footer", class: "footer" }, [
           h("div", { id: "footer-handle", class: "footer-handle", title: "拖拽调整高度" }, [
             h("button", { id: "btn-expand-log", class: "btn-expand", type: "button", title: "展开日志面板" }, [icon("chevron-up")]),
+            h("div", { class: "log-view", id: "log-view", role: "group", "aria-label": "日志显示格式" }, [
+              h("button", { class: "log-view-btn", type: "button", "data-view": "normal", title: "普通:把日志翻译成看得懂的文字" }, ["普通"]),
+              h("button", { class: "log-view-btn", type: "button", "data-view": "raw", title: "原始:完整技术日志(排错用)" }, ["原始"]),
+            ]),
           ]),
           h("div", { id: "output", class: "output" }, [
             h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]),
@@ -343,6 +418,325 @@ function helpTipIcon(): El {
   tip.addEventListener("focus", () => showTip(tip, toolsHelpContent()));
   tip.addEventListener("blur", hideTip);
   return tip;
+}
+
+// ---------------------------------------------------------------------------
+// MCP 工具:把算力平台的网页搜索/抓取作为 web_search / web_fetch 接回各 Agent
+// ---------------------------------------------------------------------------
+
+/** 包检测结果(全局安装情况)与最近一次自动检测时间(切到本模块时触发,15s 节流)。 */
+let mcpPkg: bridge.NpmPackageStatus | null = null;
+let mcpChips: { tool: flows.McpTarget; label: string; btn: El }[] = [];
+let mcpCheckedAt = 0;
+let mcpInstalling = false;
+/** 端点探测缓存(60s):连续写多个 Agent 时不必每次重新探测。 */
+let mcpBaseCache: { base: string; at: number } | null = null;
+
+function mcpHelpContent(): El {
+  const row = (iconName: string, desc: string): El =>
+    h("div", { class: "tip-row" }, [icon(iconName), h("span", {}, [desc])]);
+  return h("div", {}, [
+    h("div", { class: "tip-note" }, [
+      "用途:把算力平台的「网页搜索 / 网页抓取」包成 MCP 工具 web_search / web_fetch,任何 MCP 客户端都能调用(协议与 DeepSeek 官方 Tools API 一致)。",
+    ]),
+    h("div", { class: "tip-note" }, [
+      "为什么需要它:走本网关的 Agent(尤其 Claude Code)用不了 Anthropic 服务端的 WebSearch(网关会 422),也没有内置搜索;这个 MCP 直接调平台的 /api/v1/tools/search 与 /tools/fetch,把联网能力接回来。调用工具接口不占用模型月度额度。",
+    ]),
+    h("div", { class: "tip-note" }, [
+      "搜索支持 site: / lang: / after: / before: / \"精确短语\" / -排除 等语法;抓取只支持公网可访问的 HTML 页面(内网地址、JSON 接口、需登录页面会 404)。",
+    ]),
+    row("package", "安装:写入前必须已安装。未安装时点「写入」会先问是否安装并写入;装到 npm 全局(~/.npm 或 pnpm/bun),Agent 侧 npx 直接复用,避免首次冷启动超时"),
+    row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} 这一条,其它 MCP server 原样保留;端点与 Key 复用当前连接,切换连接后需要重新写入`),
+    row("config", "支持写入:Codex / Claude Code / Pi / omp / OpenCode / Grok / Hermes / dsh / WorkBuddy / CodeBuddy(dsh 在 cordis.patch.yml 里 insert 官方 dsh-mcp-client 实例,不动模型配置)"),
+    h("div", { class: "tip-note" }, ["详见内部文档《网页搜索 / 网页抓取 API 使用说明》(卡片右上角「接口文档」可直接打开)。"]),
+  ]);
+}
+
+function mcpCard(): El {
+  const tip = h("button", { class: "help-tip", type: "button", "aria-label": "MCP 工具说明" }, ["?"]);
+  tip.addEventListener("mouseenter", () => showTip(tip, mcpHelpContent(), { wide: true }));
+  tip.addEventListener("mouseleave", hideTip);
+  tip.addEventListener("focus", () => showTip(tip, mcpHelpContent(), { wide: true }));
+  tip.addEventListener("blur", hideTip);
+
+  const installIconBtn = h(
+    "button",
+    { class: "agent-install", id: "mcp-pkg-btn", type: "button", title: "检测 @lphal/deepseek-tool-search 的全局安装状态(点击重新检测)" },
+    [stateIcon("package", "mcp-pkg-dot", "checking")],
+  );
+
+  return h("section", { class: "card card-lockable", id: "mcp-card" }, [
+    h("h2", { class: "tools-title", "aria-label": "MCP 工具" }, [
+      h("span", {}, ["MCP 工具"]),
+      h("div", { class: "tools-title-right" }, [
+        h("button", { class: "btn-link", id: "btn-mcp-doc", type: "button", title: "打开内部文档《网页搜索 / 网页抓取 API 使用说明》" }, ["接口文档"]),
+        tip,
+      ]),
+    ]),
+    h("div", { class: "card-body mcp-body" }, [
+      h("div", { class: "mcp-row", id: "mcp-server" }, [
+        h("div", { class: "mcp-main" }, [
+          h("div", { class: "tool-left" }, [
+            installIconBtn,
+            h("span", { class: "tool-name" }, ["DeepSeek 联网搜索"]),
+            h("span", { class: "mcp-pkg", id: "mcp-pkg-state" }, ["检测中…"]),
+          ]),
+          h("div", { class: "mcp-actions" }, [
+            h("button", { class: "btn btn-tool", id: "btn-mcp-install", type: "button" }, ["安装"]),
+            h("button", { class: "btn btn-tool primary", id: "btn-mcp-write", type: "button", title: "写入已接入本 app 的 Agent 的 MCP 配置(只改这一条 server);若工具未安装会先询问是否安装" }, ["写入"]),
+            h("button", { class: "btn btn-tool", id: "btn-mcp-remove", type: "button", title: "从各 Agent 的 MCP 配置里移除该条目(保留其它 MCP server)" }, ["移除"]),
+          ]),
+        ]),
+        h("div", { class: "mcp-desc" }, [`${MCP_DEEPSEEK_PACKAGE} · web_search + web_fetch · 端点与 Key 复用当前连接`]),
+        h("div", { class: "mcp-agents", id: "mcp-agents" }, []),
+      ]),
+    ]),
+    h("div", { class: "card-overlay" }, [overlayCta()]),
+  ]);
+}
+
+function mcpChipTitle(c: { label: string }, state: string, detail: string, base: string | null): string {
+  const word = state === "ok" ? "已接入" : state === "stale" ? "待更新" : "未写入";
+  return `${c.label}:${word}${base ? ` · ${base}` : ""}${detail ? `\n${detail}` : ""}\n点击写入该 Agent`;
+}
+
+function setMcpChip(c: { tool: flows.McpTarget; label: string; btn: El }, state: string, detail: string, base: string | null = null): void {
+  c.btn.classList.remove("ok", "stale", "missing", "checking");
+  c.btn.classList.add(state);
+  c.btn.title = mcpChipTitle(c, state, detail, base);
+}
+
+function renderMcpChips(): void {
+  const host = document.getElementById("mcp-agents");
+  if (!host || mcpChips.length > 0) return;
+  for (const { tool, label } of flows.MCP_TARGETS) {
+    const btn = h("button", { class: "mcp-chip missing", type: "button", id: `mcp-chip-${tool}`, title: `${label}:检测中…` }, [label]);
+    btn.addEventListener("click", () =>
+      void run(`MCP 写入 ${label}`, async () => {
+        await writeMcpOne(tool);
+      }),
+    );
+    host.append(btn);
+    mcpChips.push({ tool, label, btn });
+  }
+}
+
+/** 各 Agent 的 MCP 接入状态(只读文件,不探测网络)。 */
+async function detectMcpAll(): Promise<void> {
+  renderMcpChips();
+  readFields();
+  if (!config.baseUrl || !config.apiKey) {
+    for (const c of mcpChips) setMcpChip(c, "missing", "先完成网关连接(Base URL + API Key)");
+    return;
+  }
+  await Promise.all(
+    mcpChips.map(async (c) => {
+      setMcpChip(c, "checking", "检测中…");
+      try {
+        const r = await flows.detectMcp(c.tool, config);
+        setMcpChip(c, r.state, r.detail, r.base);
+      } catch (e) {
+        setMcpChip(c, "missing", `检测失败: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }),
+  );
+}
+
+/** 包安装状态:图标 + 文案 + 安装按钮的可用性。 */
+async function refreshMcpPkg(): Promise<void> {
+  const dot = document.getElementById("mcp-pkg-dot");
+  const text = document.getElementById("mcp-pkg-state");
+  const btn = document.getElementById("btn-mcp-install") as HTMLButtonElement | null;
+  if (!dot || !text || !btn) return;
+  dot.classList.remove("installed", "missing", "update-available", "updating");
+  dot.classList.add("checking");
+  text.textContent = "检测中…";
+  try {
+    mcpPkg = await bridge.npmPackageStatus(MCP_DEEPSEEK_PACKAGE);
+  } catch {
+    mcpPkg = null;
+  }
+  dot.classList.remove("checking");
+  const st = mcpPkg;
+  if (!st) {
+    dot.classList.add("missing");
+    text.textContent = "检测失败";
+    btn.textContent = "安装";
+    btn.disabled = true;
+    btn.title = "无法读取 npm 全局安装状态";
+    return;
+  }
+  const target = `v${MCP_DEEPSEEK_VERSION}`;
+  btn.disabled = mcpInstalling;
+  if (st.installed && st.version === MCP_DEEPSEEK_VERSION) {
+    dot.classList.add("installed");
+    text.textContent = `已安装 ${target}${st.source === "bun-global" || st.source === "pnpm-global" ? `(${st.source})` : ""}`;
+    btn.textContent = "已安装";
+    btn.disabled = true;
+    btn.title = `npm 全局已是 ${target};Agent 侧 npx 会直接复用它`;
+    return;
+  }
+  if (st.installed) {
+    dot.classList.add("update-available");
+    text.textContent = `已安装 v${st.version}(写入版本 ${target})`;
+    btn.textContent = "更新";
+    btn.title = `把 npm 全局包更新到 ${target}`;
+    return;
+  }
+  if (!st.npm) {
+    dot.classList.add("missing");
+    text.textContent = st.cached ? `未全局安装(npx 缓存 v${st.cached})` : "未安装";
+    btn.textContent = "安装";
+    btn.disabled = true;
+    btn.title = "未检测到 npm:请先安装 Node.js(需要 ≥ 20.19)";
+    return;
+  }
+  dot.classList.add("missing");
+  text.textContent = st.cached ? `未全局安装(npx 缓存 v${st.cached})` : "未安装";
+  btn.textContent = "安装";
+  btn.title = `npm install -g ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}`;
+}
+
+/** 安装/更新 npm 全局包;返回是否成功(写入前的门禁用它的结果)。 */
+async function installMcpPackage(): Promise<boolean> {
+  if (mcpInstalling) return false;
+  mcpInstalling = true;
+  const dot = document.getElementById("mcp-pkg-dot");
+  dot?.classList.remove("installed", "missing", "update-available");
+  dot?.classList.add("updating");
+  const btn = document.getElementById("btn-mcp-install") as HTMLButtonElement | null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "安装中…";
+  }
+  let ok = false;
+  try {
+    await bridge.npmPackageInstall(MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_VERSION);
+    ok = true;
+    notify(`已安装 ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}`, "info");
+  } catch (e) {
+    notify(`安装失败: ${e}`, "error");
+  } finally {
+    mcpInstalling = false;
+    await refreshMcpPkg();
+  }
+  return ok;
+}
+
+/**
+ * 写配置的前置条件:工具必须已安装。
+ * 未安装时当场问用户「安装并写入」,装成功才继续;取消或安装失败一律不写。
+ */
+async function ensureMcpInstalled(): Promise<boolean> {
+  await refreshMcpPkg(); // 用实时状态判断,别拿过期结果放行
+  if (mcpPkg?.installed) return true;
+  if (!mcpPkg?.npm) {
+    notify("未检测到 npm:请先安装 Node.js(需要 ≥ 20.19),再配置 MCP 工具", "error");
+    return false;
+  }
+  const hint = mcpPkg?.cached ? `\n\nnpx 缓存里已有 v${mcpPkg.cached},但全局安装更稳(避免各客户端首次启动超时)。` : "";
+  const ok = await confirmDialogAsync(
+    `写入前需要先安装 ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}(npm 全局)。\n现在安装并继续写入?${hint}`,
+    "安装并写入",
+    "取消",
+  );
+  if (!ok) return false;
+  if (!(await installMcpPackage())) return false;
+  await refreshMcpPkg();
+  if (!mcpPkg?.installed) {
+    notify("安装后仍未检测到该工具,已停止写入", "error");
+    return false;
+  }
+  return true;
+}
+
+/** 写前统一探测端点(结果缓存 60s)。 */
+async function mcpResolvedBase(): Promise<string> {
+  if (mcpBaseCache && Date.now() - mcpBaseCache.at < 60_000) return mcpBaseCache.base;
+  const p = await flows.probeMcpGateway(config);
+  mcpBaseCache = { base: p.base, at: Date.now() };
+  log([`工具端点: ${p.base} —— ${p.note}`], p.ok ? "info" : "error");
+  return p.base;
+}
+
+async function writeMcpOne(tool: flows.McpTarget): Promise<void> {
+  readFields();
+  if (!config.baseUrl || !config.apiKey) {
+    notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
+    return;
+  }
+  if (!(await ensureMcpInstalled())) return; // 未安装 → 问过用户且装成功才继续
+  const base = await mcpResolvedBase();
+  const r = await flows.configureMcp(tool, config, base);
+  log(r.lines);
+  await detectMcpAll();
+}
+
+async function writeMcpAll(): Promise<void> {
+  readFields();
+  if (!config.baseUrl || !config.apiKey) {
+    notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
+    return;
+  }
+  // 顺序:先过安装门禁(未装则问要不要装),再问「确认写入」——避免先让用户确认再被安装打断
+  if (!(await ensureMcpInstalled())) return;
+  const ok = await confirmDialogAsync(
+    "将把 DeepSeek 联网搜索(MCP)写入已接入本 app 的 Agent 的 MCP 配置:只新增/更新 deepseek-search 这一条,其它 MCP server 原样保留;确认?",
+    "写入",
+    "取消",
+  );
+  if (!ok) return;
+  await run("MCP 写入", async () => {
+    const r = await flows.configureMcpAll(config, true);
+    log(r.lines);
+    mcpBaseCache = { base: r.base, at: Date.now() };
+    notify(`MCP 配置已更新(${r.changes.length} 处变更)`, r.probeOk ? "info" : "error");
+    await detectMcpAll();
+  });
+}
+
+function removeMcpAllAction(): void {
+  confirmDialog(
+    "将从各 Agent 的 MCP 配置里移除 deepseek-search 这一条(其它 MCP server 与文件其它内容保留;外部改动过才备份),确认?",
+    () =>
+      void run("MCP 移除", async () => {
+        const r = await flows.removeMcpAll();
+        log(r.lines);
+        notify(`MCP 条目已移除(${r.changes.length} 处变更)`, "info");
+        await detectMcpAll();
+      }),
+    "移除",
+    "取消",
+    "btn-danger-solid",
+  );
+}
+
+/** 进入 MCP 模块时自动检测(15s 节流):安装状态 + 各 Agent 写入状态。 */
+function initMcpCard(): void {
+  renderMcpChips();
+  document.getElementById("mcp-pkg-btn")?.addEventListener("click", () => {
+    mcpCheckedAt = Date.now();
+    void refreshMcpPkg();
+    void detectMcpAll();
+  });
+  document.getElementById("btn-mcp-install")?.addEventListener("click", () => void installMcpPackage());
+  document.getElementById("btn-mcp-write")?.addEventListener("click", () => void writeMcpAll());
+  document.getElementById("btn-mcp-remove")?.addEventListener("click", removeMcpAllAction);
+  document.getElementById("btn-mcp-doc")?.addEventListener("click", () => void bridge.openUrl(MCP_DEEPSEEK_DOC_URL).catch(() => {}));
+  const card = document.getElementById("mcp-card");
+  if (!card) return;
+  // 卡片滚入视口(= 用户切到 MCP 侧)再检测,避免启动时白跑 npm 子进程
+  const io = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      if (Date.now() - mcpCheckedAt < 15_000) return;
+      mcpCheckedAt = Date.now();
+      void refreshMcpPkg();
+      void detectMcpAll();
+    },
+    { threshold: 0.2 },
+  );
+  io.observe(card);
 }
 
 // ---------------------------------------------------------------------------
@@ -1382,6 +1776,7 @@ async function detectAgentConfigOne(tool: string): Promise<void> {
 async function detectAgentConfigs(): Promise<void> {
   for (const tool of [...Object.keys(AGENT_CLIS), ...DESKTOP_TOOLS]) void detectAgentConfigOne(tool);
   void pushDebugAgents();
+  void detectMcpAll(); // 切换连接后 MCP 条目同样会过期,跟着刷新
 }
 
 /** 可在弹窗里“设为当前”的工具(有明确 active 选择器)。 */
@@ -2152,10 +2547,11 @@ async function ensureModels(): Promise<string[] | null> {
 
 let tipEl: El | null = null;
 
-/** JS tooltip:fixed 定位逃逸弹窗 overflow:hidden,自动贴边不截断。内容支持文本或 DOM 节点。 */
-function showTip(target: El, text: string | El): void {
+/** JS tooltip:fixed 定位逃逸弹窗 overflow:hidden,自动贴边不截断。内容支持文本或 DOM 节点。
+ *  wide=true 时定宽换行(长说明用;默认按内容定宽不折行)。 */
+function showTip(target: El, text: string | El, opts?: { wide?: boolean }): void {
   hideTip();
-  const el = h("div", { class: "tip-popup" }, [text instanceof Node ? text : document.createTextNode(text)]);
+  const el = h("div", { class: `tip-popup${opts?.wide ? " tip-wide" : ""}` }, [text instanceof Node ? text : document.createTextNode(text)]);
   document.body.append(el);
   const r = target.getBoundingClientRect();
   const er = el.getBoundingClientRect();
@@ -2982,6 +3378,15 @@ function statusSummary(tool: string, chk: Awaited<ReturnType<typeof flows.detect
       ]),
     );
   }
+  // Claude 特有:文件不是严格 JSON 时,客户端会整份跳过(端点再对也没用)
+  if (chk.note) {
+    wrap.append(
+      h("div", { class: "status-summary-line status-summary-warn" }, [
+        h("span", { class: "status-summary-label" }, ["注意"]),
+        h("span", {}, [chk.note]),
+      ]),
+    );
+  }
   return wrap;
 }
 
@@ -3253,6 +3658,7 @@ function bind(): void {
     setFooterHeight(expanded ? FOOTER_MIN : Math.floor(rightColumnHeight() / 2));
   });
   $("footer-handle").addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).closest("button")) return; // 手柄里的按钮(展开/视图切换)不触发拖拽
     e.preventDefault();
     const startY = e.clientY;
     const startH = $("footer").offsetHeight;
@@ -3799,8 +4205,13 @@ async function boot(): Promise<void> {
   document.addEventListener("keydown", trapDialogFocus);
   build();
   bind();
+  initMcpCard(); // MCP 工具:绑定动作 + 进入视口时自动检测安装状态
   syncCardLock(); // 初始锁定模型列表/工具接入(避免加载配置前可交互)
   initAutostart(); // 开机自启开关:回填系统侧真实状态
+  // 日志视图切换(普通 / 原始,选择落到配置里)
+  $("log-view").querySelectorAll<HTMLElement>(".log-view-btn").forEach((b) => {
+    b.addEventListener("click", () => void setLogView(b.dataset.view === "raw" ? "raw" : "normal"));
+  });
   // 升级/安装日志流:逐行写入底部日志面板
   void bridge.onAgentUpdateLog((line) => log([line], "info"));
   // 启动后异步检测各 agent CLI 安装情况(徽标)
@@ -3829,6 +4240,8 @@ async function boot(): Promise<void> {
   } catch {
     // 使用默认配置
   }
+  // 恢复上次选择的日志视图(默认「普通」),并把 home 路径缩成 ~
+  void bridge.homeDir().then((h) => { logHome = h; renderLogAll(); }).catch(() => renderLogAll());
   void syncDebugOnBoot();
   // 代理自愈:开关打开时,若上次拉起的代理进程已退出(重启机器/异常退出),
   // 启动本 app 即自动按当前网关配置重新拉起。Codex 官方模式由 ensureCodexProxy 内部跳过。
@@ -3850,6 +4263,10 @@ async function boot(): Promise<void> {
   if (!config.baseUrl || !config.apiKey) openProfileModal();
   // 启动后异步检测各 agent 的配置一致性(方形徽标)
   void detectAgentConfigs();
+  // 连接就绪后补一次 MCP 状态(首次 init 时 config 还没加载完)
+  mcpCheckedAt = Date.now();
+  void refreshMcpPkg();
+  void detectMcpAll();
   syncOnboarding();
 }
 

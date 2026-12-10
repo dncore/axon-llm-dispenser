@@ -230,7 +230,23 @@ pub async fn claude_proxy_stop(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{expand_home, has_glob, validate_config};
+    use super::{expand_home, gateway_error_message, has_glob, validate_config};
+
+    #[test]
+    fn gateway_error_message_reads_both_envelopes() {
+        // 网关层(FastAPI)与搜索服务(DeepSeek 风格)两种错误体
+        assert_eq!(
+            gateway_error_message(r#"{"detail":"Authorization header required"}"#),
+            "Authorization header required"
+        );
+        assert_eq!(
+            gateway_error_message(r#"{"error":{"message":"'count' must be between 1 and 50"}}"#),
+            "'count' must be between 1 and 50"
+        );
+        // 非 JSON:原文 + 截断到 200 字
+        assert_eq!(gateway_error_message("plain text"), "plain text");
+        assert_eq!(gateway_error_message(&"x".repeat(300)).chars().count(), 201);
+    }
 
     #[test]
     fn expand_home_and_glob_detection() {
@@ -426,6 +442,77 @@ fn fetch_models_blocking(base_url: String, api_key: String) -> Result<Vec<serde_
     }
     out.sort_by(|a, b| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")));
     Ok(out)
+}
+
+/// POST {base}/search 探测网关的网页搜索端点(算力平台 /api/v1/tools)。
+/// 返回 {ok, status, message, sample}:HTTP 错误码照常返回(不抛错),只有网络层失败才返回 Err,
+/// 这样前端能区分「端点不存在(404)」「Key 无效(401)」「额度不足(402)」「限流(429)」。
+#[tauri::command]
+pub async fn probe_tools_endpoint(base: String, api_key: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_tools_blocking(base, api_key))
+        .await
+        .map_err(|e| format!("请求任务失败: {}", e))?
+}
+
+fn probe_tools_blocking(base: String, api_key: String) -> Result<serde_json::Value, String> {
+    let url = format!("{}/search", base.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false) // 内网平台,不能走系统代理
+        .timeout(Duration::from_secs(20))
+        .build();
+    let body = serde_json::json!({"query": "deepseek", "count": 1, "need_content": false});
+    let resp = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", api_key))
+        .set("Content-Type", "application/json")
+        .send_json(body);
+    match resp {
+        Ok(r) => {
+            let status = r.status();
+            let text = r.into_string().unwrap_or_default();
+            let sample = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("results")?
+                        .as_array()?
+                        .first()?
+                        .get("title")?
+                        .as_str()
+                        .map(|s| s.to_string())
+                });
+            Ok(serde_json::json!({"ok": true, "status": status, "message": "", "sample": sample}))
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            Ok(serde_json::json!({
+                "ok": false,
+                "status": code,
+                "message": gateway_error_message(&text),
+                "sample": null
+            }))
+        }
+        Err(e) => Err(format!("请求 {} 失败: {}", url, e)),
+    }
+}
+
+/// 平台错误体:网关层是 FastAPI 的 {"detail": "..."},搜索服务是 {"error":{"message":"..."}}。
+fn gateway_error_message(body: &str) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| v.get("detail").and_then(|d| d.as_str()))
+        .or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|v| v.get("error")?.get("message")?.as_str())
+        })
+        .unwrap_or_else(|| body.trim());
+    let chars: Vec<char> = msg.chars().collect();
+    if chars.len() > 200 {
+        format!("{}…", chars[..200].iter().collect::<String>())
+    } else {
+        msg.to_string()
+    }
 }
 
 /// 打开浏览器(检查更新跳转)。

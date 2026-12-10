@@ -708,6 +708,107 @@ async function runScenarios(cdp) {
     "模型:再次保存后从配置移除",
     await waitFor(`(() => { const c = JSON.parse(${F("/mock/home/.codex/models.json")}); return !c.models.some((m) => m.slug === ${JSON.stringify(delId)}); })()`),
   );
+
+  // ---- MCP 工具:安装状态 + 写入/移除 + 悬停说明 ----
+  check("MCP 卡片:列出 10 个可写入的客户端", await waitFor(`document.querySelectorAll('#mcp-agents .mcp-chip').length === 10`));
+  check(
+    "MCP:未全局安装时显示「安装」",
+    await waitFor(`document.getElementById('btn-mcp-install')?.textContent === '安装' && document.getElementById('mcp-pkg-state')?.textContent.includes('未安装')`),
+  );
+  await evaluate(`(() => { const t = document.querySelector('#mcp-card .help-tip'); t.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return true; })()`);
+  check(
+    "MCP 悬停提示:说明用途与动机(含 web_search / 网关 422)",
+    await waitFor(`(() => { const p = document.querySelector('.tip-popup.tip-wide'); return !!p && p.textContent.includes('web_search') && p.textContent.includes('422'); })()`),
+  );
+  if (SHOT_DIR) await shot("mcp-tip.png");
+  await evaluate(`document.querySelector('#mcp-card .help-tip').dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))`);
+  if (SHOT_DIR) await shot("mcp.png");
+
+  // 写入前必须先安装:未安装 → 弹「安装并写入」;取消则不写
+  await evaluate(`document.getElementById('mcp-chip-codex').click()`);
+  check(
+    "MCP 未安装时写入:先询问是否安装",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('安装并写入') && o.textContent.includes('@lphal/deepseek-tool-search'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '取消') b.click(); })`);
+  check(
+    "MCP 放弃安装:不写入任何配置",
+    await evaluate(`!${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]')`),
+  );
+
+  // 再次点击并同意安装 → 装完继续写入(只加 mcp_servers.deepseek-search,其它配置原样保留)
+  await evaluate(`document.getElementById('mcp-chip-codex').click()`);
+  await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('安装并写入'); })()`);
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '安装并写入') b.click(); })`);
+  check(
+    "MCP 安装后写入 Codex:出现 mcp_servers 条目与端点",
+    await waitFor(`${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]') && ${F("/mock/home/.codex/config.toml")}.includes('DEEPSEEK_FETCH_API_BASE_URL')`),
+  );
+  check("MCP 写入 Codex:芯片变为已接入", await waitFor(`document.getElementById('mcp-chip-codex').classList.contains('ok')`));
+  if (SHOT_DIR) await shot("mcp-written.png");
+  check("MCP 写入 Codex:既有 provider 配置未被破坏", await evaluate(`${F("/mock/home/.codex/config.toml")}.includes('[model_providers.axon]')`));
+
+  // dsh:MCP 走 cordis.patch.yml 的 insert 补丁(模型配置仍走 settings.yaml)
+  await evaluate(`document.getElementById('mcp-chip-dsh').click()`);
+  check(
+    "MCP 写入 dsh:patch 层出现 dsh-mcp-client 实例",
+    await waitFor(`${F("/mock/home/.dsh/cordis.patch.yml")}.includes('deepseek-search-mcp') && ${F("/mock/home/.dsh/cordis.patch.yml")}.includes('@deepseek-ai/dsh-mcp-client')`),
+  );
+  check("MCP 写入 dsh:芯片变为已接入", await waitFor(`document.getElementById('mcp-chip-dsh').classList.contains('ok')`));
+
+  // WorkBuddy / CodeBuddy:WorkBuddy 桌面端读 ~/.workbuddy/mcp.json,CodeBuddy CLI 读带点的 ~/.codebuddy/.mcp.json
+  await evaluate(`document.getElementById('mcp-chip-codebuddy').click()`);
+  check(
+    "MCP 写入 CodeBuddy:~/.codebuddy/.mcp.json 出现条目(type=stdio)",
+    await waitFor(`(() => { const t = ${F("/mock/home/.codebuddy/.mcp.json")}; if (!t) return false; const d = JSON.parse(t); return d.mcpServers?.['deepseek-search']?.type === 'stdio' && d.mcpServers['deepseek-search'].env.DEEPSEEK_API_KEY === 'sk-backup'; })()`),
+  );
+  check(
+    "MCP 安装完成后按钮显示「已安装」",
+    await waitFor(`document.getElementById('btn-mcp-install')?.textContent === '已安装' && document.getElementById('mcp-pkg-state').textContent.includes('已安装')`),
+  );
+
+  await evaluate(`document.getElementById('btn-mcp-remove').click()`);
+  check(
+    "MCP 移除:二次确认",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('deepseek-search'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '移除') b.click(); })`);
+  check(
+    "MCP 移除:条目消失、芯片回到未写入",
+    await waitFor(`!${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]') && document.getElementById('mcp-chip-codex').classList.contains('missing')`),
+  );
+
+  // ---- Claude settings.json 非严格 JSON:客户端会整份跳过,状态里必须说清楚 ----
+  await evaluate(`(() => { window.__MOCK__.fs['/mock/home/.claude/settings.json'] = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://localhost:17322', ANTHROPIC_AUTH_TOKEN: 'sk-test' } }).replace(/}$/, ',\\n}'); return true; })()`);
+  await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);
+  check(
+    "Claude:settings.json 含尾逗号时状态里提示「整份跳过」",
+    await waitFor(`(() => { const p = document.getElementById('agent-panel'); return !!p && p.textContent.includes('整份跳过') && !!p.querySelector('.status-summary-warn'); })()`),
+  );
+  await evaluate(`document.getElementById('output').click()`);
+
+  // ---- 日志视图:普通(人话)/ 原始(终端),选择落盘 ----
+  await evaluate(`document.querySelectorAll('#log-view .log-view-btn')[0].click()`);
+  check(
+    "日志视图:切到「普通」后为翻译视图",
+    await waitFor(`!document.getElementById('output').classList.contains('raw') && !!document.querySelector('#output .log-block.log-normal')`),
+  );
+  check(
+    "日志视图:普通模式按要求分组(标题或条目)",
+    await evaluate(`(() => { const b = document.querySelector('#output .log-block.log-normal'); return !!b && (!!b.querySelector('.log-normal-title') || !!b.querySelector('.log-normal-items li')); })()`),
+  );
+  check(
+    "日志视图:普通模式把已知日志翻译成人话(含「配置文件」或「已备份」)",
+    await evaluate(`document.getElementById('output').textContent.includes('配置文件') || document.getElementById('output').textContent.includes('已备份')`),
+  );
+  check("日志视图:选择落盘(normal)", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).logView === 'normal'`));
+  if (SHOT_DIR) await shot("log-normal.png");
+  await evaluate(`document.querySelectorAll('#log-view .log-view-btn')[1].click()`);
+  check(
+    "日志视图:切回「原始」为终端样式且显示完整原文",
+    await waitFor(`document.getElementById('output').classList.contains('raw') && [...document.querySelectorAll('#output .log-block.log-info div')].some((d) => d.textContent.includes('- Codex:'))`),
+  );
+  check("日志视图:选择落盘(raw)", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).logView === 'raw'`));
 }
 
 // ---------------------------------------------------------------------------
