@@ -22,8 +22,6 @@ export const MCP_DEEPSEEK_PACKAGE = "@lphal/deepseek-tool-search";
 /** 写进配置的精确版本:固定版本,避免上游发版悄悄改坏所有客户端的 MCP。
  *  升级 = 改这个常量 + 发版,而不是让各 Agent 追 latest。 */
 export const MCP_DEEPSEEK_VERSION = "0.2.2-rc.2";
-/** 文档:《网页搜索 / 网页抓取 API 使用说明》 */
-export const MCP_DEEPSEEK_DOC_URL = "https://docs.example.invalid/mcp";
 
 /** 支持写入 MCP 的客户端(dsh 走 cordis.patch.yml 的 insert 补丁;WorkBuddy/CodeBuddy 用 mcp.json)。 */
 export type McpFormat = "codex" | "grok" | "claude" | "pi" | "omp" | "opencode" | "hermes" | "dsh" | "workbuddy" | "codebuddy";

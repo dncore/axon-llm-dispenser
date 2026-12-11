@@ -50,7 +50,7 @@
 
 ### 模型列表（右侧全高卡片）
 
-- 拉取 `/models`，每行展示 **模型 ID + 上游厂商**（`owned_by`，如 DeepSeek / 阿里百炼 / Kimi）
+- 拉取 `/models`，每行展示 **模型 ID + 上游厂商**（`owned_by`，即上游厂商标识）
 - **「无思考」标记**：命中「网关兼容层」且该网关下**确实拿不到思考输出**的模型会标红提示，自动挑选默认模型时跳过（显式配置的默认模型不受影响）。2026-10-10 复测后**当前没有模型被标**：`gpt-6-luna` 的 tools×reasoning 互斥已不成立（带工具也能思考），两个 Sol 模型是「关不掉思考」而不是「拿不到思考」
 - **过滤 Doubao 系模型**开关（默认开启），拉取与生成配置均不含
 - 单行移除、实时数量统计
@@ -105,7 +105,7 @@
 把算力平台的「网页搜索 / 网页抓取」以 MCP 工具（`web_search` / `web_fetch`）接回各 Agent。
 动机：走本网关的 Agent（尤其 Claude Code）用不了 Anthropic 服务端的 WebSearch（网关会 422），也没有内置搜索；
 这个 MCP 直接调平台的 `/api/v1/tools/search` 与 `/tools/fetch`（协议与 DeepSeek 官方 Tools API 一致），**调用工具接口不占用模型额度**。
-接口说明见内部文档《网页搜索 / 网页抓取 API 使用说明》（MCP 卡片右上角「接口文档」直达）。
+接口说明见 DeepSeek 官方 Tools API 文档（MCP 卡片右上角「接口文档」按钮由构建期配置注入，公开构建下不渲染；见 `docs/BRANDING.md`）。
 
 - **包**：`@lphal/deepseek-tool-search`（stdio MCP，Node ≥ 20.19）；卡片上的安装图标/「安装」按钮会检测 npm 全局安装状态并一键 `npm install -g` 到**固定版本**（写进配置的也是这个版本，不追 latest）。
   **写入前必须已安装**：点「写入」或任一 Agent 芯片时先检测，未安装会弹「安装并写入」——同意则装完继续写，取消则一条配置都不写（依赖 npx 现拉会让各客户端首次启动超时）
@@ -189,7 +189,7 @@ canonical 模型表（gist）只记**模型官方规格**；某些网关/渠道�
 | pi / dsh / omp（pi-ai 系） | ✅ 能 | 配置按 id 写全档位表（luna：`off=none`、`minimal=low`、其余同名；Sol：`off/minimal=low`、`xhigh=max`），token 上限落到 `max_completion_tokens` |
 | Claude Code（`/api/anthropic`） | ✅ 能（2026-10-10 复测） | 直连网关 Anthropic 挂载实测：luna / gpt-6-sol / gpt-6.1-sol 带 `tools`（含 `thinking` 与 system 提示）均返回 `stop_reason=tool_use`。不开 Claude 代理时走这条直连；开启后改由本机 17322 代理转成 Chat Completions（模型按角色映射），网关没有 Anthropic 挂载时也能用 |
 | OpenCode / Grok CLI | ❓ 待复测 | 2026-09-29 的「发 `max_tokens`、不带 `reasoning_effort` → 400」是在旧约束下测的；10-10 复测显示该约束已大幅放宽（`max_tokens` 照收、省略 effort 多数可用），旧结论未复现，待重新抓包 |
-| Reasonix | ❓ 未验证 | 本机与 另一台机器 都未安装（无法抓包）；它的请求形状未知 |
+| Reasonix | ❓ 未验证 | 本机与另一台测试机都未安装（无法抓包）；它的请求形状未知 |
 
 **残余限制（网关侧，客户端改不掉）**：`gpt-6-sol` / `gpt-6.1-sol` 的工具回合在网关 `/chat/completions` 上**仍会间歇 400**——用记录型转发器验证过：本项目发出的形状已是 `reasoning_effort=low` + `tools` + 无采样参数（实测该形状可 4/4 成功），但网关会在几分钟内换成另一个渠道并回「tool calling requires /v1/responses or configured Chat-to-Responses routing」。需要网关侧打开那条 chat→responses 路由，或接受重试。luna / glm / claude 等同网关其他模型不受影响。
 

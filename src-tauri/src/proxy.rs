@@ -1,6 +1,6 @@
 //! 本地 Codex Responses↔Chat 转换代理。
 //!
-//! 背景:网关(如某网关)对 gpt-5.6 家族的 `/responses` 转换有缺陷(内部 responses→chat
+//! 背景:部分网关对 gpt-5.6 家族的 `/responses` 转换有缺陷(内部 responses→chat
 //! 翻译失败,上游稳定 502/“Model resources are currently busy”),但 `/chat/completions`
 //! 直连正常;而 Codex 已移除 `wire_api = "chat"`,只认 Responses 协议。
 //!
@@ -46,8 +46,8 @@ const CHAT_TOOL_NAME_MAX_LEN: usize = 64;
 /// 想恢复「只转换指定族」的老行为,把本串改成 `gpt-5.6|gpt-6|…` 这样的子串列表即可。
 pub const DEFAULT_CONVERT_PATTERN: &str = "*";
 
-/// gpt-6 族在网关 chat 路由上的请求形状限制。①②③ 为 2026-09-29 活网关实测(该网关
-/// gpt-6-luna,owned_by 某上游;当时本机 key 额度用尽,改用开发机 另一台机器 上的凭据复验):
+/// gpt-6 族在网关 chat 路由上的请求形状限制。①②③ 为 2026-09-29 活网关实测(gpt-6-luna;
+/// 当时本机 key 额度用尽,改用另一台机器的凭据复验):
 ///   ① `max_tokens` → 400「Unsupported parameter: 'max_tokens' is not supported with this
 ///      model. Use 'max_completion_tokens' instead.」;`max_completion_tokens` 正常 200;
 ///   ② `temperature: 0.7` → 400「Unsupported value: 'temperature' does not support 0.7 with

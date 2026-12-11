@@ -256,7 +256,7 @@ const GATEWAY_OVERLAYS: Record<string, GatewayOverlay> = {
   // 失效条件:上游给该族补上 none 档、或渠道统一后,删除本条即回到 canonical 形状。
   "gpt-6-sol": {
     reason:
-      "该网关 gpt-6-sol(owned_by 某上游,错误信息显示实际由 gpt-6.1-sol 后端服务)带 function tools 时拒收 " +
+      "该网关 gpt-6-sol(上游标注与实际后端 id 不一致,错误信息显示实际由 gpt-6.1-sol 后端服务)带 function tools 时拒收 " +
       "reasoning_effort=\"none\"(400「must be low, medium, high, xhigh, or max」),省略该参数也不稳(4 次里 3 次 400);" +
       "带 tools 时 temperature/top_p 一律 400。可用形状 = 显式 low..max 档位 + 不带采样参数。" +
       "实测 2026-10-10;失效条件:上游补上 none 档或渠道统一后删除本条。",

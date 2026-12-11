@@ -32,6 +32,17 @@ jobs:
       - name: Install frontend deps
         run: npm install
 
+      # 公开 Release 必须是无品牌注入的构建:一旦有 VITE_AXON_* 说明私有域名/内部文档
+      # 链接会被打进 dist,发布即泄漏。内部分发请走独立流水线(见 docs/BRANDING.md)。
+      - name: Guard — no brand injection in public build
+        shell: bash
+        run: |
+          if env | grep -qE '^VITE_AXON_'; then
+            echo "::error::VITE_AXON_* 已设置;公开 Release 不得携带品牌注入"
+            env | grep -E '^VITE_AXON_' | sed -E 's/=.*/=<redacted>/'
+            exit 1
+          fi
+
       - name: Set version from tag
         shell: bash
         run: |

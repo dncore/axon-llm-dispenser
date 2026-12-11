@@ -10,7 +10,8 @@ import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
 import { maskToken, parseJsonc } from "./core/util";
-import { MCP_DEEPSEEK_DOC_URL, MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_SERVER, MCP_DEEPSEEK_VERSION } from "./core/mcp";
+import { MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_SERVER, MCP_DEEPSEEK_VERSION } from "./core/mcp";
+import { BRAND } from "./core/brand";
 import { humanizeBlock } from "./core/log-text";
 import { parse as parseToml } from "smol-toml";
 import { parseDocument as parseYamlDocument } from "yaml";
@@ -448,7 +449,11 @@ function mcpHelpContent(): El {
     row("package", "安装:写入前必须已安装。未安装时点「写入」会先问是否安装并写入;装到 npm 全局(~/.npm 或 pnpm/bun),Agent 侧 npx 直接复用,避免首次冷启动超时"),
     row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} 这一条,其它 MCP server 原样保留;端点与 Key 复用当前连接,切换连接后需要重新写入`),
     row("config", "支持写入:Codex / Claude Code / Pi / omp / OpenCode / Grok / Hermes / dsh / WorkBuddy / CodeBuddy(dsh 在 cordis.patch.yml 里 insert 官方 dsh-mcp-client 实例,不动模型配置)"),
-    h("div", { class: "tip-note" }, ["详见内部文档《网页搜索 / 网页抓取 API 使用说明》(卡片右上角「接口文档」可直接打开)。"]),
+    h("div", { class: "tip-note" }, [
+      BRAND.mcpDocUrl
+        ? "详见《网页搜索 / 网页抓取 API 使用说明》(卡片右上角「接口文档」可直接打开)。"
+        : "协议与 DeepSeek 官方 Tools API 一致,可参考官方文档。",
+    ]),
   ]);
 }
 
@@ -469,7 +474,9 @@ function mcpCard(): El {
     h("h2", { class: "tools-title", "aria-label": "MCP 工具" }, [
       h("span", {}, ["MCP 工具"]),
       h("div", { class: "tools-title-right" }, [
-        h("button", { class: "btn-link", id: "btn-mcp-doc", type: "button", title: "打开内部文档《网页搜索 / 网页抓取 API 使用说明》" }, ["接口文档"]),
+        ...(BRAND.mcpDocUrl
+          ? [h("button", { class: "btn-link", id: "btn-mcp-doc", type: "button", title: "打开《网页搜索 / 网页抓取 API 使用说明》" }, ["接口文档"])]
+          : []),
         tip,
       ]),
     ]),
@@ -722,7 +729,9 @@ function initMcpCard(): void {
   document.getElementById("btn-mcp-install")?.addEventListener("click", () => void installMcpPackage());
   document.getElementById("btn-mcp-write")?.addEventListener("click", () => void writeMcpAll());
   document.getElementById("btn-mcp-remove")?.addEventListener("click", removeMcpAllAction);
-  document.getElementById("btn-mcp-doc")?.addEventListener("click", () => void bridge.openUrl(MCP_DEEPSEEK_DOC_URL).catch(() => {}));
+  if (BRAND.mcpDocUrl) {
+    document.getElementById("btn-mcp-doc")?.addEventListener("click", () => void bridge.openUrl(BRAND.mcpDocUrl).catch(() => {}));
+  }
   const card = document.getElementById("mcp-card");
   if (!card) return;
   // 卡片滚入视口(= 用户切到 MCP 侧)再检测,避免启动时白跑 npm 子进程
