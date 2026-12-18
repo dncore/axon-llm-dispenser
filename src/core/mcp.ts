@@ -1,6 +1,8 @@
-// MCP 工具接入:把 @lphal/deepseek-tool-search 写进各 Agent 的 MCP 配置文件。
+// MCP 工具接入:把网关的网页搜索/抓取写进各 Agent 的 MCP 配置文件。
 // 纯函数(文本进/文本出),不做文件 I/O。凭据沿用当前连接的 baseUrl + apiKey:
 // 它调用算力平台的 /api/v1/tools/search|fetch(协议与 DeepSeek 官方 Tools API 一致)。
+// 搜索服务内置于 Axon 可执行文件(`--mcp-search` 子命令),配置的 command 指向 app 自身,
+// 不依赖 Node.js / npm / npx。
 
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
@@ -16,12 +18,10 @@ import {
   trailingBlankStart,
 } from "./util";
 
-/** 写入各客户端的 server 名(npm 包名固定)。 */
+/** 写入各客户端的 server 名。 */
 export const MCP_DEEPSEEK_SERVER = "deepseek-search";
-export const MCP_DEEPSEEK_PACKAGE = "@lphal/deepseek-tool-search";
-/** 写进配置的精确版本:固定版本,避免上游发版悄悄改坏所有客户端的 MCP。
- *  升级 = 改这个常量 + 发版,而不是让各 Agent 追 latest。 */
-export const MCP_DEEPSEEK_VERSION = "0.2.2-rc.2";
+/** 内置搜索 MCP 服务的子命令参数(与 Rust main.rs 的 `--mcp-search` 分支对应)。 */
+export const MCP_SEARCH_FLAG = "--mcp-search";
 
 /** 支持写入 MCP 的客户端(dsh 走 cordis.patch.yml 的 insert 补丁;WorkBuddy/CodeBuddy 用 mcp.json)。 */
 export type McpFormat = "codex" | "grok" | "claude" | "pi" | "omp" | "opencode" | "hermes" | "dsh" | "workbuddy" | "codebuddy";
@@ -33,13 +33,16 @@ export type McpServerSpec = {
   env: Record<string, string>;
 };
 
-/** 写入的 MCP 条目(各客户端只差形状,语义完全一致)。 */
-export function deepseekSpec(input: { apiKey: string; toolsBase: string; name?: string }): McpServerSpec {
+/** 写入的 MCP 条目(各客户端只差形状,语义完全一致)。
+ *  command 指向 app 自身可执行文件,args 固定 `--mcp-search`,由内置服务提供搜索/抓取。 */
+export function deepseekSpec(input: { apiKey: string; toolsBase: string; name?: string; exePath: string }): McpServerSpec {
   const base = input.toolsBase.trim().replace(/\/+$/, "");
+  const exePath = input.exePath.trim();
+  if (!exePath) throw new Error("缺少 Axon 可执行文件路径,无法生成 MCP 配置");
   return {
     name: input.name?.trim() || MCP_DEEPSEEK_SERVER,
-    command: "npx",
-    args: ["-y", `${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}`],
+    command: exePath,
+    args: [MCP_SEARCH_FLAG],
     env: {
       DEEPSEEK_API_KEY: input.apiKey,
       DEEPSEEK_SEARCH_API_BASE_URL: base,
@@ -126,12 +129,12 @@ export function patchTomlMcp(
   if (headerIdx === -1) {
     const head = text.replace(/\s+$/, "");
     const next = head.length === 0 ? `${block.join("\n")}\n` : `${head}\n\n${block.join("\n")}\n`;
-    return { text: next, changes: [`新增 ${header}(npx 启动 + env)`] };
+    return { text: next, changes: [`新增 ${header}(内置搜索服务 + env)`] };
   }
   const prefix = `[mcp_servers.${key}`;
   const end = tomlBlockEnd(lines, headerIdx, prefix);
   const next = [...lines.slice(0, headerIdx), ...block, ...lines.slice(end)].join("\n");
-  return { text: next, changes: [`更新 ${header}(npx 启动 + env)`] };
+  return { text: next, changes: [`更新 ${header}(内置搜索服务 + env)`] };
 }
 
 function readTomlMcp(text: string, name: string): McpServerSpec | null {
@@ -489,7 +492,7 @@ export function patchMcp(text: string, spec: McpServerSpec, format: McpFormat): 
   switch (format) {
     case "codex":
     case "grok":
-      // npx 首次运行要下载包;默认 10s(Codex)/30s(Grok)启动超时会被打死,给足 120s。
+      // 给足启动超时:首次拉起内置搜索服务 + 冷启动环境也从容。
       return patchTomlMcp(text, spec, 120);
     case "claude":
     case "pi":

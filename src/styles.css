@@ -1356,7 +1356,6 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 .mcp-row { display: flex; flex-direction: column; gap: 4px; }
 .mcp-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mcp-actions { display: flex; align-items: center; gap: 4px; }
-.mcp-pkg { font-size: 12px; color: var(--muted); }
 .mcp-desc {
   display: flex;
   align-items: center;

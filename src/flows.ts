@@ -16,9 +16,7 @@ import { modelsFromBuddyModels, modelsFromClaudeSettings, modelsFromCodexCatalog
 import { patchOmpModelsYml, patchOmpModelsList, patchOmpConfigYml, parseOmpStatus, ompBaseUrl } from "./core/omp";
 import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
-  MCP_DEEPSEEK_PACKAGE,
   MCP_DEEPSEEK_SERVER,
-  MCP_DEEPSEEK_VERSION,
   checkMcpEntry,
   deepseekSpec,
   patchMcp,
@@ -1427,7 +1425,7 @@ export async function planRefreshHermes(cfg: bridge.AppConfig, modelIds: string[
 }
 
 // ---------------------------------------------------------------------------
-// MCP 工具:@lphal/deepseek-tool-search → 各 Agent 的 MCP 配置文件
+// MCP 工具:内置 DeepSeek 联网搜索(--mcp-search) → 各 Agent 的 MCP 配置文件
 // ---------------------------------------------------------------------------
 
 /** settings.json 解析结果的展示文案(Claude Code 只认严格 JSON)。 */
@@ -1484,8 +1482,21 @@ async function mcpFilePath(tool: McpTarget): Promise<string> {
   }
 }
 
-function mcpWant(cfg: bridge.AppConfig, toolsBase: string): McpServerSpec {
-  return deepseekSpec({ apiKey: cfg.apiKey, toolsBase, name: MCP_DEEPSEEK_SERVER });
+let selfExePathCache: Promise<string> | null = null;
+
+/** app 自身可执行文件路径(缓存;失败不缓存)。 */
+function mcpExePath(): Promise<string> {
+  if (!selfExePathCache) {
+    selfExePathCache = bridge.selfExePath().catch((e) => {
+      selfExePathCache = null;
+      throw e;
+    });
+  }
+  return selfExePathCache;
+}
+
+async function mcpWant(cfg: bridge.AppConfig, toolsBase: string): Promise<McpServerSpec> {
+  return deepseekSpec({ apiKey: cfg.apiKey, toolsBase, name: MCP_DEEPSEEK_SERVER, exePath: await mcpExePath() });
 }
 
 /** 探测网关的 /tools 端点:按候选顺序试,404 继续下一个,401/402/429 视为「端点存在」。 */
@@ -1523,7 +1534,7 @@ export async function probeMcpGateway(
 /** 读取某 Agent 的 MCP 接入状态(不探测网络,只比对文件)。 */
 export async function detectMcp(tool: McpTarget, cfg: bridge.AppConfig): Promise<McpEntryCheck> {
   const bases = toolBaseCandidates(cfg.baseUrl);
-  const want = mcpWant(cfg, bases[0] ?? "");
+  const want = await mcpWant(cfg, bases[0] ?? "");
   const text = await bridge.readFileOrEmpty(await mcpFilePath(tool));
   const check = checkMcpEntry(readMcpEntry(text, MCP_DEEPSEEK_SERVER, tool), want, bases);
   // ~/.claude.json 是 Claude Code 的状态文件,它只认严格 JSON:容错解析读得到 ≠ Claude 读得到
@@ -1546,7 +1557,7 @@ export async function configureMcp(tool: McpTarget, cfg: bridge.AppConfig, base:
   if (!cfg.baseUrl || !cfg.apiKey) throw new Error("先完成网关连接(Base URL + API Key),MCP 凭据沿用当前连接");
   const path = await mcpFilePath(tool);
   const original = await bridge.readFileOrEmpty(path);
-  const spec = mcpWant(cfg, base);
+  const spec = await mcpWant(cfg, base);
   // 文件里写的可能是候选里的另一条(如 /v1/tools 别名):命中任一候选就算一致,避免每次重写
   const bases = toolBaseCandidates(cfg.baseUrl);
   const now = checkMcpEntry(readMcpEntry(original, MCP_DEEPSEEK_SERVER, tool), spec, bases.includes(base) ? bases : [base, ...bases]);
@@ -1559,7 +1570,7 @@ export async function configureMcp(tool: McpTarget, cfg: bridge.AppConfig, base:
     lines: [
       `${label}: ${path}`,
       `  ${patched.changes.join(", ") || "无变化"}`,
-      `  ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION} · 端点 ${spec.env.DEEPSEEK_FETCH_API_BASE_URL} · 复用当前连接 Key`,
+      `  ${spec.command} ${spec.args.join(" ")} · 端点 ${spec.env.DEEPSEEK_FETCH_API_BASE_URL} · 复用当前连接 Key`,
       // Claude Code 把 MCP 存在状态文件 ~/.claude.json:运行中的实例退出时会回写内存副本
       ...(tool === "claude" ? ["  提示:Claude Code 正在运行的话,退出时可能覆盖该文件;写完请重启该会话"] : []),
       ...(backupLine(written) ? [backupLine(written)!] : []),

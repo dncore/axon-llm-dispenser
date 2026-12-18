@@ -176,7 +176,7 @@ export const LOG_RULES: LogRule[] = [
     re: /^✔\s*(.+?)\s*安装完成$/,
     to: "「$1」安装完成",
     when: "info",
-    example: { raw: "✔ @lphal/deepseek-tool-search@0.2.2-rc.2 安装完成", out: "「@lphal/deepseek-tool-search@0.2.2-rc.2」安装完成" },
+    example: { raw: "✔ @openai/codex@0.1.0 安装完成", out: "「@openai/codex@0.1.0」安装完成" },
   },
   {
     id: "shell-command",

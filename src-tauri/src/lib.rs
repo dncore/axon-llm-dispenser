@@ -3,6 +3,7 @@ mod app_update;
 pub mod claude_proxy;
 pub mod debug_server;
 mod commands;
+pub mod mcp_search;
 pub mod proxy;
 
 use tauri::menu::{Menu, MenuItem};
@@ -228,6 +229,7 @@ pub fn run() {
             commands::probe_tools_endpoint,
             commands::open_url,
             commands::app_version,
+            commands::self_exe_path,
             commands::proxy_start,
             commands::proxy_status,
             commands::proxy_stop,
@@ -238,8 +240,6 @@ pub fn run() {
             agent_update::agent_update,
             agent_update::agent_install,
             agent_update::pi_extensions_update,
-            agent_update::npm_package_status,
-            agent_update::npm_package_install,
             app_update::check_update,
             app_update::update_macos,
             debug_server::debug_start,

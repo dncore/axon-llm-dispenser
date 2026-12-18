@@ -10,7 +10,7 @@ import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
 import { maskToken, parseJsonc } from "./core/util";
-import { MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_SERVER, MCP_DEEPSEEK_VERSION } from "./core/mcp";
+import { MCP_DEEPSEEK_SERVER } from "./core/mcp";
 import { BRAND } from "./core/brand";
 import { humanizeBlock } from "./core/log-text";
 import { parse as parseToml } from "smol-toml";
@@ -425,11 +425,9 @@ function helpTipIcon(): El {
 // MCP 工具:把算力平台的网页搜索/抓取作为 web_search / web_fetch 接回各 Agent
 // ---------------------------------------------------------------------------
 
-/** 包检测结果(全局安装情况)与最近一次自动检测时间(切到本模块时触发,15s 节流)。 */
-let mcpPkg: bridge.NpmPackageStatus | null = null;
+/** 最近一次自动检测时间(切到本模块时触发,15s 节流)。 */
 let mcpChips: { tool: flows.McpTarget; label: string; btn: El }[] = [];
 let mcpCheckedAt = 0;
-let mcpInstalling = false;
 /** 端点探测缓存(60s):连续写多个 Agent 时不必每次重新探测。 */
 let mcpBaseCache: { base: string; at: number } | null = null;
 
@@ -446,7 +444,7 @@ function mcpHelpContent(): El {
     h("div", { class: "tip-note" }, [
       "搜索支持 site: / lang: / after: / before: / \"精确短语\" / -排除 等语法;抓取只支持公网可访问的 HTML 页面(内网地址、JSON 接口、需登录页面会 404)。",
     ]),
-    row("package", "安装:写入前必须已安装。未安装时点「写入」会先问是否安装并写入;装到 npm 全局(~/.npm 或 pnpm/bun),Agent 侧 npx 直接复用,避免首次冷启动超时"),
+    row("package", "运行:搜索服务内置于 Axon 可执行文件(--mcp-search 子命令),不依赖 Node.js / npm;写入的 MCP 配置 command 指向 app 自身,启动即用。移动 app 位置后需重新点「写入」"),
     row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} 这一条,其它 MCP server 原样保留;端点与 Key 复用当前连接,切换连接后需要重新写入`),
     row("config", "支持写入:Codex / Claude Code / Pi / omp / OpenCode / Grok / Hermes / dsh / WorkBuddy / CodeBuddy(dsh 在 cordis.patch.yml 里 insert 官方 dsh-mcp-client 实例,不动模型配置)"),
     h("div", { class: "tip-note" }, [
@@ -464,12 +462,6 @@ function mcpCard(): El {
   tip.addEventListener("focus", () => showTip(tip, mcpHelpContent(), { wide: true }));
   tip.addEventListener("blur", hideTip);
 
-  const installIconBtn = h(
-    "button",
-    { class: "agent-install", id: "mcp-pkg-btn", type: "button", title: "检测 @lphal/deepseek-tool-search 的全局安装状态(点击重新检测)" },
-    [stateIcon("package", "mcp-pkg-dot", "checking")],
-  );
-
   return h("section", { class: "card card-lockable", id: "mcp-card" }, [
     h("h2", { class: "tools-title", "aria-label": "MCP 工具" }, [
       h("span", {}, ["MCP 工具"]),
@@ -484,17 +476,14 @@ function mcpCard(): El {
       h("div", { class: "mcp-row", id: "mcp-server" }, [
         h("div", { class: "mcp-main" }, [
           h("div", { class: "tool-left" }, [
-            installIconBtn,
             h("span", { class: "tool-name" }, ["DeepSeek 联网搜索"]),
-            h("span", { class: "mcp-pkg", id: "mcp-pkg-state" }, ["检测中…"]),
           ]),
           h("div", { class: "mcp-actions" }, [
-            h("button", { class: "btn btn-tool", id: "btn-mcp-install", type: "button" }, ["安装"]),
-            h("button", { class: "btn btn-tool primary", id: "btn-mcp-write", type: "button", title: "写入已接入本 app 的 Agent 的 MCP 配置(只改这一条 server);若工具未安装会先询问是否安装" }, ["写入"]),
+            h("button", { class: "btn btn-tool primary", id: "btn-mcp-write", type: "button", title: "写入已接入本 app 的 Agent 的 MCP 配置(只改这一条 server)" }, ["写入"]),
             h("button", { class: "btn btn-tool", id: "btn-mcp-remove", type: "button", title: "从各 Agent 的 MCP 配置里移除该条目(保留其它 MCP server)" }, ["移除"]),
           ]),
         ]),
-        h("div", { class: "mcp-desc" }, [`${MCP_DEEPSEEK_PACKAGE} · web_search + web_fetch · 端点与 Key 复用当前连接`]),
+        h("div", { class: "mcp-desc" }, ["内置搜索服务 · web_search + web_fetch · 端点与 Key 复用当前连接"]),
         h("div", { class: "mcp-agents", id: "mcp-agents" }, []),
       ]),
     ]),
@@ -549,114 +538,6 @@ async function detectMcpAll(): Promise<void> {
   );
 }
 
-/** 包安装状态:图标 + 文案 + 安装按钮的可用性。 */
-async function refreshMcpPkg(): Promise<void> {
-  const dot = document.getElementById("mcp-pkg-dot");
-  const text = document.getElementById("mcp-pkg-state");
-  const btn = document.getElementById("btn-mcp-install") as HTMLButtonElement | null;
-  if (!dot || !text || !btn) return;
-  dot.classList.remove("installed", "missing", "update-available", "updating");
-  dot.classList.add("checking");
-  text.textContent = "检测中…";
-  try {
-    mcpPkg = await bridge.npmPackageStatus(MCP_DEEPSEEK_PACKAGE);
-  } catch {
-    mcpPkg = null;
-  }
-  dot.classList.remove("checking");
-  const st = mcpPkg;
-  if (!st) {
-    dot.classList.add("missing");
-    text.textContent = "检测失败";
-    btn.textContent = "安装";
-    btn.disabled = true;
-    btn.title = "无法读取 npm 全局安装状态";
-    return;
-  }
-  const target = `v${MCP_DEEPSEEK_VERSION}`;
-  btn.disabled = mcpInstalling;
-  if (st.installed && st.version === MCP_DEEPSEEK_VERSION) {
-    dot.classList.add("installed");
-    text.textContent = `已安装 ${target}${st.source === "bun-global" || st.source === "pnpm-global" ? `(${st.source})` : ""}`;
-    btn.textContent = "已安装";
-    btn.disabled = true;
-    btn.title = `npm 全局已是 ${target};Agent 侧 npx 会直接复用它`;
-    return;
-  }
-  if (st.installed) {
-    dot.classList.add("update-available");
-    text.textContent = `已安装 v${st.version}(写入版本 ${target})`;
-    btn.textContent = "更新";
-    btn.title = `把 npm 全局包更新到 ${target}`;
-    return;
-  }
-  if (!st.npm) {
-    dot.classList.add("missing");
-    text.textContent = st.cached ? `未全局安装(npx 缓存 v${st.cached})` : "未安装";
-    btn.textContent = "安装";
-    btn.disabled = true;
-    btn.title = "未检测到 npm:请先安装 Node.js(需要 ≥ 20.19)";
-    return;
-  }
-  dot.classList.add("missing");
-  text.textContent = st.cached ? `未全局安装(npx 缓存 v${st.cached})` : "未安装";
-  btn.textContent = "安装";
-  btn.title = `npm install -g ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}`;
-}
-
-/** 安装/更新 npm 全局包;返回是否成功(写入前的门禁用它的结果)。 */
-async function installMcpPackage(): Promise<boolean> {
-  if (mcpInstalling) return false;
-  mcpInstalling = true;
-  const dot = document.getElementById("mcp-pkg-dot");
-  dot?.classList.remove("installed", "missing", "update-available");
-  dot?.classList.add("updating");
-  const btn = document.getElementById("btn-mcp-install") as HTMLButtonElement | null;
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "安装中…";
-  }
-  let ok = false;
-  try {
-    await bridge.npmPackageInstall(MCP_DEEPSEEK_PACKAGE, MCP_DEEPSEEK_VERSION);
-    ok = true;
-    notify(`已安装 ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}`, "info");
-  } catch (e) {
-    notify(`安装失败: ${e}`, "error");
-  } finally {
-    mcpInstalling = false;
-    await refreshMcpPkg();
-  }
-  return ok;
-}
-
-/**
- * 写配置的前置条件:工具必须已安装。
- * 未安装时当场问用户「安装并写入」,装成功才继续;取消或安装失败一律不写。
- */
-async function ensureMcpInstalled(): Promise<boolean> {
-  await refreshMcpPkg(); // 用实时状态判断,别拿过期结果放行
-  if (mcpPkg?.installed) return true;
-  if (!mcpPkg?.npm) {
-    notify("未检测到 npm:请先安装 Node.js(需要 ≥ 20.19),再配置 MCP 工具", "error");
-    return false;
-  }
-  const hint = mcpPkg?.cached ? `\n\nnpx 缓存里已有 v${mcpPkg.cached},但全局安装更稳(避免各客户端首次启动超时)。` : "";
-  const ok = await confirmDialogAsync(
-    `写入前需要先安装 ${MCP_DEEPSEEK_PACKAGE}@${MCP_DEEPSEEK_VERSION}(npm 全局)。\n现在安装并继续写入?${hint}`,
-    "安装并写入",
-    "取消",
-  );
-  if (!ok) return false;
-  if (!(await installMcpPackage())) return false;
-  await refreshMcpPkg();
-  if (!mcpPkg?.installed) {
-    notify("安装后仍未检测到该工具,已停止写入", "error");
-    return false;
-  }
-  return true;
-}
-
 /** 写前统一探测端点(结果缓存 60s)。 */
 async function mcpResolvedBase(): Promise<string> {
   if (mcpBaseCache && Date.now() - mcpBaseCache.at < 60_000) return mcpBaseCache.base;
@@ -672,7 +553,6 @@ async function writeMcpOne(tool: flows.McpTarget): Promise<void> {
     notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
     return;
   }
-  if (!(await ensureMcpInstalled())) return; // 未安装 → 问过用户且装成功才继续
   const base = await mcpResolvedBase();
   const r = await flows.configureMcp(tool, config, base);
   log(r.lines);
@@ -685,8 +565,6 @@ async function writeMcpAll(): Promise<void> {
     notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
     return;
   }
-  // 顺序:先过安装门禁(未装则问要不要装),再问「确认写入」——避免先让用户确认再被安装打断
-  if (!(await ensureMcpInstalled())) return;
   const ok = await confirmDialogAsync(
     "将把 DeepSeek 联网搜索(MCP)写入已接入本 app 的 Agent 的 MCP 配置:只新增/更新 deepseek-search 这一条,其它 MCP server 原样保留;确认?",
     "写入",
@@ -718,15 +596,9 @@ function removeMcpAllAction(): void {
   );
 }
 
-/** 进入 MCP 模块时自动检测(15s 节流):安装状态 + 各 Agent 写入状态。 */
+/** 进入 MCP 模块时自动检测(15s 节流):各 Agent 写入状态。 */
 function initMcpCard(): void {
   renderMcpChips();
-  document.getElementById("mcp-pkg-btn")?.addEventListener("click", () => {
-    mcpCheckedAt = Date.now();
-    void refreshMcpPkg();
-    void detectMcpAll();
-  });
-  document.getElementById("btn-mcp-install")?.addEventListener("click", () => void installMcpPackage());
   document.getElementById("btn-mcp-write")?.addEventListener("click", () => void writeMcpAll());
   document.getElementById("btn-mcp-remove")?.addEventListener("click", removeMcpAllAction);
   if (BRAND.mcpDocUrl) {
@@ -734,13 +606,12 @@ function initMcpCard(): void {
   }
   const card = document.getElementById("mcp-card");
   if (!card) return;
-  // 卡片滚入视口(= 用户切到 MCP 侧)再检测,避免启动时白跑 npm 子进程
+  // 卡片滚入视口(= 用户切到 MCP 侧)再检测
   const io = new IntersectionObserver(
     (entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       if (Date.now() - mcpCheckedAt < 15_000) return;
       mcpCheckedAt = Date.now();
-      void refreshMcpPkg();
       void detectMcpAll();
     },
     { threshold: 0.2 },
@@ -4274,7 +4145,6 @@ async function boot(): Promise<void> {
   void detectAgentConfigs();
   // 连接就绪后补一次 MCP 状态(首次 init 时 config 还没加载完)
   mcpCheckedAt = Date.now();
-  void refreshMcpPkg();
   void detectMcpAll();
   syncOnboarding();
 }

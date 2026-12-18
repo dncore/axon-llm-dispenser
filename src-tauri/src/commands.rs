@@ -555,3 +555,12 @@ fn dirs_home() -> Option<String> {
 pub fn app_version(app: tauri::AppHandle) -> Result<String, String> {
     Ok(app.package_info().version.to_string())
 }
+
+/// 当前可执行文件绝对路径:MCP 配置的 command 指向 app 自身,由 `--mcp-search` 子命令
+/// 提供内置搜索服务(不依赖 Node.js / npm)。
+#[tauri::command]
+pub fn self_exe_path() -> Result<String, String> {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .map_err(|e| format!("定位自身可执行文件失败: {e}"))
+}

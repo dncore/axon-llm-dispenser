@@ -709,11 +709,11 @@ async function runScenarios(cdp) {
     await waitFor(`(() => { const c = JSON.parse(${F("/mock/home/.codex/models.json")}); return !c.models.some((m) => m.slug === ${JSON.stringify(delId)}); })()`),
   );
 
-  // ---- MCP 工具:安装状态 + 写入/移除 + 悬停说明 ----
+  // ---- MCP 工具:内置搜索服务(无需 npm/Node)+ 写入/移除 + 悬停说明 ----
   check("MCP 卡片:列出 10 个可写入的客户端", await waitFor(`document.querySelectorAll('#mcp-agents .mcp-chip').length === 10`));
   check(
-    "MCP:未全局安装时显示「安装」",
-    await waitFor(`document.getElementById('btn-mcp-install')?.textContent === '安装' && document.getElementById('mcp-pkg-state')?.textContent.includes('未安装')`),
+    "MCP:内置服务不再有 npm 安装按钮与包状态",
+    await evaluate(`!document.getElementById('btn-mcp-install') && !document.getElementById('mcp-pkg-state') && document.getElementById('mcp-server').textContent.includes('内置搜索服务')`),
   );
   await evaluate(`(() => { const t = document.querySelector('#mcp-card .help-tip'); t.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return true; })()`);
   check(
@@ -724,25 +724,13 @@ async function runScenarios(cdp) {
   await evaluate(`document.querySelector('#mcp-card .help-tip').dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))`);
   if (SHOT_DIR) await shot("mcp.png");
 
-  // 写入前必须先安装:未安装 → 弹「安装并写入」;取消则不写
+  // 直接写入:command 指向 app 自身,args 为 --mcp-search(不经过任何安装确认)
   await evaluate(`document.getElementById('mcp-chip-codex').click()`);
   check(
-    "MCP 未安装时写入:先询问是否安装",
-    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('安装并写入') && o.textContent.includes('@lphal/deepseek-tool-search'); })()`),
-  );
-  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '取消') b.click(); })`);
-  check(
-    "MCP 放弃安装:不写入任何配置",
-    await evaluate(`!${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]')`),
-  );
-
-  // 再次点击并同意安装 → 装完继续写入(只加 mcp_servers.deepseek-search,其它配置原样保留)
-  await evaluate(`document.getElementById('mcp-chip-codex').click()`);
-  await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('安装并写入'); })()`);
-  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '安装并写入') b.click(); })`);
-  check(
-    "MCP 安装后写入 Codex:出现 mcp_servers 条目与端点",
-    await waitFor(`${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]') && ${F("/mock/home/.codex/config.toml")}.includes('DEEPSEEK_FETCH_API_BASE_URL')`),
+    "MCP 写入 Codex:出现 mcp_servers 条目、app 路径与 --mcp-search",
+    await waitFor(
+      `${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]') && ${F("/mock/home/.codex/config.toml")}.includes('command = "/mock/Axon.app/Contents/MacOS/Axon"') && ${F("/mock/home/.codex/config.toml")}.includes('args = ["--mcp-search"]') && ${F("/mock/home/.codex/config.toml")}.includes('DEEPSEEK_FETCH_API_BASE_URL')`,
+    ),
   );
   check("MCP 写入 Codex:芯片变为已接入", await waitFor(`document.getElementById('mcp-chip-codex').classList.contains('ok')`));
   if (SHOT_DIR) await shot("mcp-written.png");
@@ -760,11 +748,7 @@ async function runScenarios(cdp) {
   await evaluate(`document.getElementById('mcp-chip-codebuddy').click()`);
   check(
     "MCP 写入 CodeBuddy:~/.codebuddy/.mcp.json 出现条目(type=stdio)",
-    await waitFor(`(() => { const t = ${F("/mock/home/.codebuddy/.mcp.json")}; if (!t) return false; const d = JSON.parse(t); return d.mcpServers?.['deepseek-search']?.type === 'stdio' && d.mcpServers['deepseek-search'].env.DEEPSEEK_API_KEY === 'sk-backup'; })()`),
-  );
-  check(
-    "MCP 安装完成后按钮显示「已安装」",
-    await waitFor(`document.getElementById('btn-mcp-install')?.textContent === '已安装' && document.getElementById('mcp-pkg-state').textContent.includes('已安装')`),
+    await waitFor(`(() => { const t = ${F("/mock/home/.codebuddy/.mcp.json")}; if (!t) return false; const d = JSON.parse(t); return d.mcpServers?.['deepseek-search']?.type === 'stdio' && d.mcpServers['deepseek-search'].command === '/mock/Axon.app/Contents/MacOS/Axon' && d.mcpServers['deepseek-search'].args?.[0] === '--mcp-search' && d.mcpServers['deepseek-search'].env.DEEPSEEK_API_KEY === 'sk-backup'; })()`),
   );
 
   await evaluate(`document.getElementById('btn-mcp-remove').click()`);

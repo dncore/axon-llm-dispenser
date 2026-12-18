@@ -112,27 +112,12 @@ export function piExtensionsUpdate(piPath: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// MCP 工具包(npm 全局检测/预装)与平台工具端点探测
+// 内置 MCP 搜索服务(可执行文件路径)与平台工具端点探测
 // ---------------------------------------------------------------------------
 
-export type NpmPackageStatus = {
-  /** 本机是否有 npm。 */
-  npm: boolean;
-  installed: boolean;
-  version: string | null;
-  /** npm-global / bun-global / pnpm-global。 */
-  source: string | null;
-  /** npx 缓存里的版本(未全局安装但跑过 npx)。 */
-  cached: string | null;
-};
-
-export function npmPackageStatus(pkg: string): Promise<NpmPackageStatus> {
-  return invoke<NpmPackageStatus>("npm_package_status", { package: pkg });
-}
-
-/** 全局安装/升级到指定版本;日志经 agent-update-log 事件实时推送。 */
-export function npmPackageInstall(pkg: string, version: string | null): Promise<void> {
-  return invoke("npm_package_install", { package: pkg, version });
+/** 当前 app 可执行文件绝对路径(MCP 配置的 command 指向它,由 --mcp-search 子命令提供搜索服务)。 */
+export function selfExePath(): Promise<string> {
+  return invoke<string>("self_exe_path");
 }
 
 export type ToolsProbe = { ok: boolean; status: number; message: string; sample: string | null };

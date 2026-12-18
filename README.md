@@ -128,8 +128,7 @@ brew install --cask axon-llm-dispenser
 
 把网关的 `/api/v1/tools/search` 与 `/tools/fetch` 以 MCP 工具（`web_search` / `web_fetch`）接回各 Agent。**调用工具接口不占用模型额度**，走本网关的 Claude Code 也能用上搜索（Anthropic 服务端 WebSearch 会被网关 422）。
 
-- 包：`@lphal/deepseek-tool-search`（stdio，Node ≥ 20.19），写进配置的是**固定版本**，不追 latest。
-- **写入前必须已安装**：未安装会弹「安装并写入」，同意则装完继续，取消则一条不写。
+- **内置服务，无需 Node.js**：`web_search` / `web_fetch` 实现在 Axon 可执行文件里（`--mcp-search` 子命令），写进配置的 `command` 指向 app 自身路径，不依赖 npm / npx，也没有 npx 首次下载的冷启动超时。移动 app 位置后需重新点「写入」。
 - **凭据复用当前连接**：`DEEPSEEK_API_KEY` 取当前 API Key，两个 `*_BASE_URL` 取当前 Base URL 后接 `/tools`。写入前会 `POST {base}/search` 探测，200 / 401 / 402 / 404 分别对应可用 / Key 无效 / 额度不足 / 换下一个候选端点。
 - 支持 10 个客户端（Reasonix 除外），只增删改 `deepseek-search` 这一条，其它 MCP server 原样保留。
 - 常见坑：Claude Code 读的是 `~/.claude.json` 而不是 `settings.json`；CodeBuddy 的文件名带点（`.mcp.json`）；WorkBuddy 的文件**不能有 BOM**，且新条目要在界面里批准一次才会连。

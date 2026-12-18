@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MCP_DEEPSEEK_VERSION,
+  MCP_SEARCH_FLAG,
   checkMcpEntry,
   deepseekSpec,
   patchMcp,
@@ -12,8 +12,13 @@ import {
 } from "./mcp";
 
 const BASE = "http://gw.example:11636/api/v1";
-const spec = (over: Partial<{ apiKey: string; toolsBase: string }> = {}): McpServerSpec =>
-  deepseekSpec({ apiKey: over.apiKey ?? "user_test", toolsBase: over.toolsBase ?? `${BASE}/tools` });
+const EXE = "/Applications/Axon.app/Contents/MacOS/Axon";
+const spec = (over: Partial<{ apiKey: string; toolsBase: string; exePath: string }> = {}): McpServerSpec =>
+  deepseekSpec({
+    apiKey: over.apiKey ?? "user_test",
+    toolsBase: over.toolsBase ?? `${BASE}/tools`,
+    exePath: over.exePath ?? EXE,
+  });
 
 const ROUND: McpFormat[] = ["codex", "grok", "claude", "pi", "omp", "opencode", "hermes", "dsh", "workbuddy", "codebuddy"];
 
@@ -33,15 +38,19 @@ describe("toolBaseCandidates", () => {
 });
 
 describe("deepseekSpec", () => {
-  it("固定版本 + 三个 env", () => {
+  it("command 指向 app 自身 + --mcp-search + 三个 env", () => {
     const s = spec();
-    expect(s.command).toBe("npx");
-    expect(s.args).toEqual(["-y", `@lphal/deepseek-tool-search@${MCP_DEEPSEEK_VERSION}`]);
+    expect(s.command).toBe(EXE);
+    expect(s.args).toEqual([MCP_SEARCH_FLAG]);
     expect(s.env).toEqual({
       DEEPSEEK_API_KEY: "user_test",
       DEEPSEEK_SEARCH_API_BASE_URL: `${BASE}/tools`,
       DEEPSEEK_FETCH_API_BASE_URL: `${BASE}/tools`,
     });
+  });
+
+  it("缺少可执行文件路径时报错", () => {
+    expect(() => spec({ exePath: "  " })).toThrow(/可执行文件路径/);
   });
 });
 
@@ -50,7 +59,7 @@ describe.each(ROUND)("%s 写入器", (format) => {
     const first = patchMcp("", spec(), format);
     const back = readMcpEntry(first.text, "deepseek-search", format);
     expect(back).not.toBeNull();
-    expect(back!.command).toBe("npx");
+    expect(back!.command).toBe(EXE);
     expect(back!.args).toEqual(spec().args);
     expect(back!.env.DEEPSEEK_API_KEY).toBe("user_test");
 
@@ -72,6 +81,21 @@ describe.each(ROUND)("%s 写入器", (format) => {
     const again = removeMcpEntry(removed.text, "deepseek-search", format);
     expect(again.text).toBe(removed.text);
     expect(again.changes).toEqual([]);
+  });
+});
+
+describe("Windows 路径(含反斜杠与空格)", () => {
+  const winExe = "C:\\Users\\dean Wang\\AppData\\Local\\Axon\\axon-llm-dispenser.exe";
+  const winSpec = (): McpServerSpec =>
+    deepseekSpec({ apiKey: "user_test", toolsBase: `${BASE}/tools`, exePath: winExe });
+
+  it.each(ROUND)("%s 写入/读回保留原始路径且幂等", (format) => {
+    const first = patchMcp("", winSpec(), format);
+    const back = readMcpEntry(first.text, "deepseek-search", format);
+    expect(back).not.toBeNull();
+    expect(back!.command).toBe(winExe);
+    expect(back!.args).toEqual([MCP_SEARCH_FLAG]);
+    expect(patchMcp(first.text, winSpec(), format).text).toBe(first.text);
   });
 });
 
@@ -104,7 +128,7 @@ describe("JSON(Claude / Pi / omp / OpenCode)", () => {
     const doc = JSON.parse(out);
     expect(doc.numStartups).toBe(7);
     expect(doc.projects["/a"]).toEqual({ allowedTools: [] });
-    expect(doc.mcpServers["deepseek-search"].command).toBe("npx");
+    expect(doc.mcpServers["deepseek-search"].command).toBe(EXE);
   });
 
   it("omp 必须带 type=stdio", () => {
@@ -116,7 +140,7 @@ describe("JSON(Claude / Pi / omp / OpenCode)", () => {
     for (const kind of ["workbuddy", "codebuddy"] as const) {
       const doc = JSON.parse(patchMcp("", spec(), kind).text);
       expect(doc.mcpServers["deepseek-search"].type).toBe("stdio");
-      expect(doc.mcpServers["deepseek-search"].command).toBe("npx");
+      expect(doc.mcpServers["deepseek-search"].command).toBe(EXE);
     }
   });
 
@@ -126,7 +150,7 @@ describe("JSON(Claude / Pi / omp / OpenCode)", () => {
     expect(out.charCodeAt(0)).toBe("{".charCodeAt(0)); // 写回时不再带 BOM
     const doc = JSON.parse(out); // 带 BOM 这里会抛
     expect(doc.mcpServers.existing.command).toBe("x");
-    expect(doc.mcpServers["deepseek-search"].command).toBe("npx");
+    expect(doc.mcpServers["deepseek-search"].command).toBe(EXE);
     expect(readMcpEntry(src, "deepseek-search", "workbuddy")).toBeNull(); // 原文件里没有,但解析没崩
   });
 
@@ -141,7 +165,7 @@ describe("JSON(Claude / Pi / omp / OpenCode)", () => {
     const doc = JSON.parse(patchMcp("", spec(), "opencode").text);
     const e = doc.mcp["deepseek-search"];
     expect(e.type).toBe("local");
-    expect(e.command).toEqual(["npx", "-y", spec().args[1]]);
+    expect(e.command).toEqual([EXE, MCP_SEARCH_FLAG]);
     expect(e.environment.DEEPSEEK_API_KEY).toBe("user_test");
     expect(e.enabled).toBe(true);
   });
@@ -150,7 +174,7 @@ describe("JSON(Claude / Pi / omp / OpenCode)", () => {
     const src = JSON.stringify({ mcp: { "deepseek-search": { type: "local", command: ["x"], timeout: 9999 } } });
     const doc = JSON.parse(patchMcp(src, spec(), "opencode").text);
     expect(doc.mcp["deepseek-search"].timeout).toBe(9999);
-    expect(doc.mcp["deepseek-search"].command[0]).toBe("npx");
+    expect(doc.mcp["deepseek-search"].command[0]).toBe(EXE);
   });
 });
 
@@ -253,10 +277,14 @@ describe("checkMcpEntry", () => {
     expect(checkMcpEntry(readMcpEntry(alias, "deepseek-search", "claude"), want, bases).state).toBe("ok");
   });
 
-  it("版本不符算待更新", () => {
-    const old = patchMcp("", { ...want, args: ["-y", "@lphal/deepseek-tool-search@0.1.0"] }, "hermes").text;
+  it("旧的 npx 条目算待更新(升级后提示重新写入)", () => {
+    const old = patchMcp(
+      "",
+      { ...want, command: "npx", args: ["-y", "@lphal/deepseek-tool-search@0.2.2-rc.2"] },
+      "hermes",
+    ).text;
     const r = checkMcpEntry(readMcpEntry(old, "deepseek-search", "hermes"), want, bases);
     expect(r.state).toBe("stale");
-    expect(r.detail).toContain("0.1.0");
+    expect(r.detail).toContain("npx");
   });
 });

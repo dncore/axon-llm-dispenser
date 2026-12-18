@@ -93,7 +93,7 @@
     "/mock/home/.claude/settings.json": CLAUDE_SETTINGS,
   });
 
-  const state = { fs: initialFs(), writes: [], calls: [], npmPkg: false }; // npmPkg:全局是否已装 MCP 工具包
+  const state = { fs: initialFs(), writes: [], calls: [] };
   window.__MOCK__ = state;
   window.__MOCK__.gatewayModels = GATEWAY_MODELS;
   /** 写入过 .bak-* 备份的次数(断言「内容同上次本 app 写入时不重复备份」)。 */
@@ -138,11 +138,8 @@
     agent_update: () => null,
     agent_install: () => null,
     pi_extensions_update: () => null,
-    // MCP 工具包:默认「未安装」,安装动作把状态翻成已安装(不触发真实 npm)
-    npm_package_status: () => (state.npmPkg
-      ? { npm: true, installed: true, version: "0.2.2-rc.2", source: "npm-global", cached: null }
-      : { npm: true, installed: false, version: null, source: null, cached: null }),
-    npm_package_install: () => { state.npmPkg = true; return null; },
+    // 内置 MCP 搜索服务:配置 command 指向该可执行文件,由 --mcp-search 子命令启动
+    self_exe_path: () => "/mock/Axon.app/Contents/MacOS/Axon",
     probe_tools_endpoint: (a) => ({ ok: true, status: 200, message: "", sample: `mock ${a.base}` }),
     fetch_models: () => GATEWAY_MODELS.map((id) => ({ id, ownedBy: "mock" })),
     proxy_start: (a) => ({ port: a.port, pid: 4242, upstream: a.upstreamBaseUrl, pattern: a.convertPattern, codexHost: "localhost", modelsJsonPath: a.modelsJsonPath }),
