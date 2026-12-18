@@ -79,6 +79,10 @@ export function patchClaudeSettings(text: string, input: ClaudeConfigInput): { t
   set("ANTHROPIC_DEFAULT_OPUS_MODEL", input.roles.opus);
   set("ANTHROPIC_DEFAULT_FABLE_MODEL", input.roles.fable);
   set("CLAUDE_CODE_SUBAGENT_MODEL", input.roles.subagent);
+  // auto mode 走客户端分类器:网关不一定会透传服务端安全审核,设 0 避免判定缺失时动作被拒
+  set("CLAUDE_CODE_AUTO_MODE_SERVER", "0");
+  // 关闭非必要外联流量(遥测/错误上报/自动更新/feature flag 等)
+  set("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
 
   // ANTHROPIC_SMALL_FAST_MODEL 已弃用(被 DEFAULT_HAIKU_MODEL 取代),删除
   if ("ANTHROPIC_SMALL_FAST_MODEL" in env) {

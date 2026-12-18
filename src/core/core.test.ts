@@ -297,9 +297,60 @@ describe("claude", () => {
     expect(doc.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("m3");
     expect(doc.env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe("m5");
     expect(doc.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("m6");
+    expect(doc.env.CLAUDE_CODE_AUTO_MODE_SERVER).toBe("0");
+    expect(doc.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     // 弃用变量被删除;后缀足够时不再写全局 MAX_CONTEXT_TOKENS
     expect("ANTHROPIC_SMALL_FAST_MODEL" in doc.env).toBe(false);
     expect(doc.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBeUndefined();
+  });
+
+  it("生成配置幂等:重复 patch 不再产生变化且文本不变", () => {
+    const input = {
+      anthropicBaseUrl: "http://host/api/anthropic",
+      apiKey: "sk-x",
+      mainModel: "m1[1m]",
+      roles: { haiku: "m2[200k]", sonnet: "m3", opus: "m4", fable: "m5", subagent: "m6" },
+    };
+    const first = patchClaudeSettings("", input);
+    expect(first.changes.length).toBeGreaterThan(0);
+    const second = patchClaudeSettings(first.text, input);
+    expect(second.text).toBe(first.text);
+    expect(second.changes).toEqual([]);
+  });
+
+  it("已有这两个 env(含同值/异值)时按需更新且不重复写入", () => {
+    const input = {
+      anthropicBaseUrl: "http://host/api/anthropic",
+      apiKey: "sk-x",
+      mainModel: "m1[1m]",
+      roles: { haiku: "m2", sonnet: "m3", opus: "m4", fable: "m5", subagent: "m6" },
+    };
+    const same = JSON.stringify({
+      env: {
+        CLAUDE_CODE_AUTO_MODE_SERVER: "0",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        KEEP_ME: "yes",
+      },
+    });
+    const r1 = patchClaudeSettings(same, input);
+    const doc1 = JSON.parse(r1.text) as { env: Record<string, string> };
+    expect(doc1.env.KEEP_ME).toBe("yes");
+    // 已存在且同值的两项不算改动
+    expect(r1.changes.some((c) => c.startsWith("CLAUDE_CODE_AUTO_MODE_SERVER"))).toBe(false);
+    expect(r1.changes.some((c) => c.startsWith("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))).toBe(false);
+    expect(patchClaudeSettings(r1.text, input).text).toBe(r1.text);
+
+    // 异值会被纠正为本工具期望值
+    const diff = JSON.stringify({
+      env: { CLAUDE_CODE_AUTO_MODE_SERVER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "0" },
+    });
+    const r2 = patchClaudeSettings(diff, input);
+    const doc2 = JSON.parse(r2.text) as { env: Record<string, string> };
+    expect(doc2.env.CLAUDE_CODE_AUTO_MODE_SERVER).toBe("0");
+    expect(doc2.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
+    expect(r2.changes).toContain("CLAUDE_CODE_AUTO_MODE_SERVER = 0");
+    expect(r2.changes).toContain("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = 1");
+    expect(patchClaudeSettings(r2.text, input).text).toBe(r2.text);
   });
 
   it("状态解析", () => {
