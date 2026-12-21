@@ -59,17 +59,28 @@ jobs:
             echo "tauri version set to $VERSION"
           fi
 
-      - name: Build (macOS)
+      # 通用二进制(arm64 + x86_64):macos-latest runner 是 Apple Silicon,
+      # 默认只产出 arm64,Intel Mac(如 hackintosh)装上会报
+      # 「The application cannot be opened because it has an incorrect executable format」。
+      - name: Build (macOS, universal)
         if: matrix.target == 'macos'
-        run: npx tauri build --bundles app
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npx tauri build --target universal-apple-darwin --bundles app
         env:
-          # ad-hoc 签名:让 arm64 可运行、提示从「已损坏」变为「无法验证开发者」(可右键打开)
+          # ad-hoc 签名:提示从「已损坏」变为「无法验证开发者」(可右键打开)
           APPLE_SIGNING_IDENTITY: "-"
 
       - name: Ad-hoc sign macOS app
         if: matrix.target == 'macos'
         run: |
-          APP="src-tauri/target/release/bundle/macos/Axon.app"
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Axon.app"
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/axon-llm-dispenser")
+          echo "binary archs: $ARCHS"
+          case "$ARCHS" in
+            *x86_64*arm64*|*arm64*x86_64*) ;;
+            *) echo "::error::不是通用二进制(缺 arm64 或 x86_64): $ARCHS"; exit 1 ;;
+          esac
           codesign --force --deep --sign - "$APP"
           ditto -c -k --keepParent "$APP" "axon-llm-dispenser-macos-${{ github.ref_name }}.zip"
           echo "ZIP_NAME=axon-llm-dispenser-macos-${{ github.ref_name }}.zip" >> "$GITHUB_ENV"
