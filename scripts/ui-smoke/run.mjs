@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
 const DIST = join(ROOT, "dist");
+// 截图里的版本号取 package.json(不再写死),发版后重截即显示当前版本
+const APP_VERSION = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8")).version;
 
 /**
  * Playwright 自带的 Chromium(开发机常见,免系统安装)。
@@ -262,7 +264,7 @@ async function runScenarios(cdp) {
       const o = document.getElementById('output');
       if (o) o.innerHTML = '<div class="log-block log-info">连接成功,拉取到 16 个模型(展示 15)</div>';
       const v = document.getElementById('app-version');
-      if (v) v.textContent = 'v0.7.0';
+      if (v) v.textContent = ${JSON.stringify(`v${APP_VERSION}`)};
       return true;
     })()`);
     const s = await cdp.send("Page.captureScreenshot", { format: "png" });
