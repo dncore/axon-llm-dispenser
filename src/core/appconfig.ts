@@ -7,6 +7,9 @@ export type ConfigModelRow = { id: string; ownedBy?: string };
 /** Codex 用哪条路:官方账号(ChatGPT 登录,Codex 自带目录)或本 app 写入的自建网关。 */
 export type CodexAccount = "official" | "custom";
 
+/** Codex 的 base_url 取值来源:ChatGPT 兼容端点 / 常规 Base URL。 */
+export type CodexBaseUrlSource = "chatgpt" | "base";
+
 /** 一套可切换的网关连接。 */
 export type GatewayProfile = {
   id: string;
@@ -18,6 +21,10 @@ export type GatewayProfile = {
   apiKey: string;
   /** Anthropic 兼容端点(Claude 用);留空时自动从 baseUrl 推导。 */
   anthropicBaseUrl: string;
+  /** ChatGPT 兼容端点(Codex 用);留空时与 baseUrl 一致,仅用于 Codex 的 base_url。 */
+  chatgptBaseUrl: string;
+  /** Codex 上次选择的端点来源;缺省自动(有 ChatGPT 兼容端点用它,否则用 Base URL)。 */
+  codexBaseUrlSource?: CodexBaseUrlSource;
   defaultModel: string;
   models?: ConfigModelRow[];
   codexListed?: string[];
@@ -35,6 +42,8 @@ export type AppConfig = {
   baseUrl: string;
   apiKey: string;
   anthropicBaseUrl: string;
+  chatgptBaseUrl: string;
+  codexBaseUrlSource?: CodexBaseUrlSource;
   defaultModel: string;
   models?: ConfigModelRow[];
   codexListed?: string[];
@@ -62,8 +71,8 @@ export function newProfileId(): string {
   return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** 新建一套空白连接(provider 名给默认值,避免用户先想名字)。 */
-export function blankProfile(displayName = "新配置"): GatewayProfile {
+/** 新建一套空白连接(provider 名给默认值,避免用户先想名字;显示名默认留空,继承 provider)。 */
+export function blankProfile(displayName = ""): GatewayProfile {
   return {
     id: newProfileId(),
     provider: DEFAULT_PROVIDER_NAME,
@@ -71,18 +80,39 @@ export function blankProfile(displayName = "新配置"): GatewayProfile {
     baseUrl: "",
     apiKey: "",
     anthropicBaseUrl: "",
+    chatgptBaseUrl: "",
     defaultModel: "",
   };
+}
+
+/** 展示名:留空时继承 provider 名。 */
+export function effectiveDisplayName(p: { displayName: string; provider: string }): string {
+  return p.displayName.trim() || p.provider.trim();
+}
+
+/** ChatGPT 兼容端点有效值:未单独配置时默认与 baseUrl 一致。 */
+export function effectiveChatgptBaseUrl(p: { baseUrl: string; chatgptBaseUrl: string }): string {
+  return p.chatgptBaseUrl.trim() || p.baseUrl.trim();
+}
+
+/** Codex 实际使用的端点来源:显式选择 base 时用 Base URL;否则兼容端点有值就默认用它。 */
+export function resolvedCodexBaseUrlSource(p: {
+  baseUrl: string;
+  chatgptBaseUrl: string;
+  codexBaseUrlSource?: CodexBaseUrlSource;
+}): CodexBaseUrlSource {
+  return p.chatgptBaseUrl.trim() && p.codexBaseUrlSource !== "base" ? "chatgpt" : "base";
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
   profiles: [],
   activeProfileId: "",
   provider: DEFAULT_PROVIDER_NAME,
-  displayName: "Axon",
+  displayName: "",
   baseUrl: "",
   apiKey: "",
   anthropicBaseUrl: "",
+  chatgptBaseUrl: "",
   defaultModel: "",
   codexAccount: "custom",
   knownProviders: [DEFAULT_PROVIDER_NAME],
@@ -139,6 +169,8 @@ export function applyProfile(cfg: AppConfig, id: string): AppConfig {
   next.baseUrl = p.baseUrl;
   next.apiKey = p.apiKey;
   next.anthropicBaseUrl = p.anthropicBaseUrl;
+  next.chatgptBaseUrl = p.chatgptBaseUrl;
+  next.codexBaseUrlSource = p.codexBaseUrlSource;
   next.defaultModel = p.defaultModel;
   next.models = p.models?.map((m) => ({ ...m }));
   next.codexListed = p.codexListed ? [...p.codexListed] : undefined;
@@ -157,6 +189,8 @@ function syncProfiles(cfg: AppConfig): GatewayProfile[] {
     baseUrl: cfg.baseUrl,
     apiKey: cfg.apiKey,
     anthropicBaseUrl: cfg.anthropicBaseUrl,
+    chatgptBaseUrl: cfg.chatgptBaseUrl,
+    ...(cfg.codexBaseUrlSource ? { codexBaseUrlSource: cfg.codexBaseUrlSource } : {}),
     defaultModel: cfg.defaultModel,
     models: cfg.models?.map((m) => ({ ...m })),
     codexListed: cfg.codexListed ? [...cfg.codexListed] : undefined,
@@ -195,12 +229,15 @@ function parseProfile(raw: Record<string, unknown>, fallbackId: string): Gateway
   const p: GatewayProfile = {
     id: asString(raw.id) || fallbackId,
     provider,
-    displayName: asString(raw.displayName) || (provider === DEFAULT_PROVIDER_NAME ? "Axon" : provider),
+    displayName: asString(raw.displayName),
     baseUrl: asString(raw.baseUrl),
     apiKey: asString(raw.apiKey),
     anthropicBaseUrl: asString(raw.anthropicBaseUrl),
+    chatgptBaseUrl: asString(raw.chatgptBaseUrl),
     defaultModel: asString(raw.defaultModel),
   };
+  const src = asString(raw.codexBaseUrlSource);
+  if (src === "chatgpt" || src === "base") p.codexBaseUrlSource = src;
   const models = asModelRows(raw.models);
   if (models) p.models = models;
   const listed = asStringList(raw.codexListed);
@@ -248,6 +285,7 @@ export function migrateAppConfig(parsed: unknown): AppConfig {
     baseUrl: active.baseUrl,
     apiKey: active.apiKey,
     anthropicBaseUrl: active.anthropicBaseUrl,
+    chatgptBaseUrl: active.chatgptBaseUrl,
     defaultModel: active.defaultModel,
     codexAccount: asString(src.codexAccount) === "official" ? "official" : "custom",
     knownProviders: [...known],
@@ -266,6 +304,7 @@ export function migrateAppConfig(parsed: unknown): AppConfig {
     },
     logView: asString(src.logView) === "raw" ? "raw" : "normal",
   };
+  if (active.codexBaseUrlSource) cfg.codexBaseUrlSource = active.codexBaseUrlSource;
   if (active.models) cfg.models = active.models.map((m) => ({ ...m }));
   if (active.codexListed) cfg.codexListed = [...active.codexListed];
   if (active.codexKnown) cfg.codexKnown = [...active.codexKnown];
@@ -287,11 +326,13 @@ export function serializeAppConfig(cfg: AppConfig): Record<string, unknown> {
     baseUrl: remembered.baseUrl,
     apiKey: remembered.apiKey,
     anthropicBaseUrl: remembered.anthropicBaseUrl,
+    chatgptBaseUrl: remembered.chatgptBaseUrl,
     defaultModel: remembered.defaultModel,
     codexAccount: remembered.codexAccount,
     knownProviders: remembered.knownProviders,
     excludeDoubao: remembered.excludeDoubao,
   };
+  if (remembered.codexBaseUrlSource) out.codexBaseUrlSource = remembered.codexBaseUrlSource;
   if (remembered.models) out.models = remembered.models;
   if (remembered.codexListed && remembered.codexListed.length > 0) out.codexListed = remembered.codexListed;
   if (remembered.codexKnown && remembered.codexKnown.length > 0) out.codexKnown = remembered.codexKnown;

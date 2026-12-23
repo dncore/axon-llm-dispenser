@@ -426,6 +426,47 @@ body {
 /* 连接表单:代理开启时说明「写入 Agent 的端点」与「网关 Base URL」的区别 */
 .proxy-endpoint-hint { margin: -2px 0 2px; line-height: 1.55; }
 
+/* 连接管理的可选端点:默认折叠;填写后 summary 显示绿点 */
+.endpoint-section {
+  margin-bottom: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+.endpoint-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  border-radius: var(--radius-control);
+}
+.endpoint-summary::-webkit-details-marker { display: none; }
+.endpoint-summary:hover { background: var(--surface-hover); }
+.endpoint-summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.endpoint-summary-title { min-width: 0; }
+.endpoint-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.endpoint-chevron {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 0.15s;
+}
+.endpoint-section[open] .endpoint-chevron { transform: rotate(90deg); }
+.endpoint-body { padding: 0 10px 10px; }
+.endpoint-body .input { width: 100%; margin-bottom: 6px; }
+
 /* Header 右侧:Codex 转换代理(端口固定展示 + 开关 + 帮助) */
 .header-right { display: flex; align-items: center; gap: 10px; }
 .header-divider { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
@@ -1106,6 +1147,29 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 
 .claude-preview { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); font-weight: 600; white-space: nowrap; width: 52px; text-align: right; }
 
+/* Codex 端点选择弹窗 */
+.codex-config-modal { width: min(560px, 100%); }
+.codex-endpoint-options { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
+.codex-endpoint-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.codex-endpoint-option:hover { border-color: var(--border-strong); }
+.codex-endpoint-option.selected { border-color: var(--accent-border); background: var(--accent-soft); }
+.codex-endpoint-option.disabled { opacity: 0.55; cursor: not-allowed; }
+.codex-endpoint-option.disabled:hover { border-color: var(--border-soft); }
+.codex-endpoint-option input[type="radio"] { margin: 2px 0 0; flex-shrink: 0; }
+.codex-endpoint-content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.codex-endpoint-title { font-size: 13px; font-weight: 600; color: var(--text-2); }
+.codex-endpoint-url { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); word-break: break-all; }
+.codex-endpoint-desc { font-size: 11px; line-height: 1.45; color: var(--muted); }
+
 /* Codex 可见模型选择弹窗 */
 .picker-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-shrink: 0; }
 .picker-filter { flex: 1; min-width: 0; }
@@ -1263,17 +1327,22 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
   align-items: center;
   gap: 7px;
   max-width: 270px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-control);
-  background: transparent;
+  background: var(--surface-2);
+  color: var(--text-2);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   font: inherit;
   cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
 }
-.gw-chip:hover { background: var(--surface-hover); }
+.gw-chip:hover { background: var(--surface-3); border-color: var(--border-strong); }
+.gw-chip:active { background: var(--tag-neutral); }
 .gw-chip:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 .gw-chip .conn-status-dot { flex-shrink: 0; }
-.gw-name { font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.gw-name { font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gw-chip-caret { color: var(--muted); font-size: 10px; line-height: 1; flex-shrink: 0; }
 
 /* 连接管理:profile 列表 + 详情表单 */
 .profile-modal { width: min(760px, 100%); max-height: min(84vh, 760px); }

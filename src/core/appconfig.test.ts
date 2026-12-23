@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cloneConfig, DEFAULT_CONFIG, DEFAULT_PROVIDER_NAME, migrateAppConfig, rememberProvider, serializeAppConfig } from "./appconfig";
+import {
+  blankProfile,
+  cloneConfig,
+  DEFAULT_CONFIG,
+  DEFAULT_PROVIDER_NAME,
+  effectiveChatgptBaseUrl,
+  effectiveDisplayName,
+  migrateAppConfig,
+  rememberProvider,
+  resolvedCodexBaseUrlSource,
+  serializeAppConfig,
+} from "./appconfig";
 import { BACKUP_KEEP_AUTO, isAutoBackupName, pickStaleAutoBackups } from "./backup";
 import { contentHash } from "./util";
 
@@ -72,6 +83,8 @@ describe("migrateAppConfig", () => {
       expect(cfg.excludeDoubao).toBe(true);
       expect(cfg.codexProxy).toEqual({ enabled: true, port: 17321 });
       expect(cfg.codexAccount).toBe("custom");
+      expect(cfg.displayName).toBe("");
+      expect(cfg.chatgptBaseUrl).toBe("");
     }
   });
 
@@ -79,6 +92,55 @@ describe("migrateAppConfig", () => {
     expect(migrateAppConfig({ codexAccount: "official" }).codexAccount).toBe("official");
     expect(migrateAppConfig({ codexAccount: "OFFICIAL" }).codexAccount).toBe("custom");
     expect(migrateAppConfig({ codexAccount: "custom" }).codexAccount).toBe("custom");
+  });
+
+  it("ChatGPT 兼容端点与 Codex 端点来源按 profile 保留", () => {
+    const cfg = migrateAppConfig({
+      profiles: [
+        {
+          id: "p1",
+          provider: "gw",
+          displayName: "",
+          baseUrl: "https://gw.example/v1",
+          apiKey: "k",
+          anthropicBaseUrl: "",
+          chatgptBaseUrl: "https://gw.example/chatgpt",
+          codexBaseUrlSource: "chatgpt",
+        },
+      ],
+      activeProfileId: "p1",
+    });
+    expect(cfg.displayName).toBe("");
+    expect(cfg.chatgptBaseUrl).toBe("https://gw.example/chatgpt");
+    expect(cfg.codexBaseUrlSource).toBe("chatgpt");
+    // 落盘再读回仍保留
+    const out = serializeAppConfig(cfg);
+    expect(out.chatgptBaseUrl).toBe("https://gw.example/chatgpt");
+    expect(out.codexBaseUrlSource).toBe("chatgpt");
+    const round = migrateAppConfig(out);
+    expect(round.chatgptBaseUrl).toBe("https://gw.example/chatgpt");
+    expect(round.codexBaseUrlSource).toBe("chatgpt");
+  });
+
+  it("空白 profile 的显示名默认留空,由 Provider 名继承", () => {
+    const p = blankProfile();
+    expect(p.displayName).toBe("");
+    expect(p.chatgptBaseUrl).toBe("");
+    expect(effectiveDisplayName(p)).toBe(DEFAULT_PROVIDER_NAME);
+    expect(effectiveDisplayName({ provider: "gw-a", displayName: "  " })).toBe("gw-a");
+    expect(effectiveDisplayName({ provider: "gw-a", displayName: "显示名" })).toBe("显示名");
+  });
+
+  it("ChatGPT 兼容端点未配置时与 Base URL 一致", () => {
+    expect(effectiveChatgptBaseUrl({ baseUrl: "https://gw.example/v1", chatgptBaseUrl: "" })).toBe("https://gw.example/v1");
+    expect(effectiveChatgptBaseUrl({ baseUrl: "https://gw.example/v1", chatgptBaseUrl: " https://chatgpt.example/v1 " })).toBe("https://chatgpt.example/v1");
+  });
+
+  it("Codex 端点来源:兼容端点有值默认用;无值或显式选 base 时用 Base URL", () => {
+    expect(resolvedCodexBaseUrlSource({ baseUrl: "https://gw/v1", chatgptBaseUrl: "" })).toBe("base");
+    expect(resolvedCodexBaseUrlSource({ baseUrl: "https://gw/v1", chatgptBaseUrl: "https://cgpt/v1" })).toBe("chatgpt");
+    expect(resolvedCodexBaseUrlSource({ baseUrl: "https://gw/v1", chatgptBaseUrl: "https://cgpt/v1", codexBaseUrlSource: "base" })).toBe("base");
+    expect(resolvedCodexBaseUrlSource({ baseUrl: "https://gw/v1", chatgptBaseUrl: "", codexBaseUrlSource: "chatgpt" })).toBe("base");
   });
 });
 

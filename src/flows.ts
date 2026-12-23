@@ -14,6 +14,7 @@ import { chatCompletionsUrl, extractBuddyProvider, parseBuddyStatus, patchBuddyM
 import { extractHermesProvider, parseHermesStatus, patchHermesConfig, patchHermesModelList } from "./core/hermes";
 import { modelsFromBuddyModels, modelsFromClaudeSettings, modelsFromCodexCatalog, modelsFromDshConfig, modelsFromGrokConfig, modelsFromOpenCodeConfig, modelsFromPiModels, modelsFromReasonixConfig, modelsFromYamlProvider, type AgentModel } from "./core/agent-models";
 import { patchOmpModelsYml, patchOmpModelsList, patchOmpConfigYml, parseOmpStatus, ompBaseUrl } from "./core/omp";
+import { resolvedCodexBaseUrlSource } from "./core/appconfig";
 import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
   MCP_DEEPSEEK_SERVER,
@@ -95,6 +96,8 @@ export async function expectedBaseUrlFor(tool: string, cfg: bridge.AppConfig): P
       return cfg.anthropicBaseUrl || (cfg.baseUrl ? deriveAnthropicUrl(cfg.baseUrl) : "");
     }
     case "codex": {
+      // ChatGPT 兼容端点仅用于 Codex:显式选用(或已配置且未选 Base URL)时直连该端点。
+      if (cfg.codexAccount !== "official" && resolvedCodexBaseUrlSource(cfg) === "chatgpt") return cfg.chatgptBaseUrl.trim();
       if (!(cfg.codexProxy?.enabled ?? true)) return cfg.baseUrl;
       let codexHost = "localhost";
       try {
@@ -623,6 +626,10 @@ export async function configureCodex(cfg: bridge.AppConfig, modelIds: string[], 
   const proxyLines: string[] = [];
   if (official) {
     proxyLines.push("官方账号模式:Codex 走 ChatGPT 登录与自带目录(不写自建 provider 指向)");
+  } else if (resolvedCodexBaseUrlSource(cfg) === "chatgpt") {
+    baseUrl = cfg.chatgptBaseUrl.trim();
+    proxyLines.push(`Codex 端点:ChatGPT 兼容端点 ${baseUrl}(直连,不走本机转换代理)`);
+    await bridge.proxyStop().catch(() => {});
   } else if (cfg.codexProxy?.enabled ?? true) {
     const st = await bridge.proxyStart(cfg.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT, cfg.baseUrl, CODX_PROXY_CONVERT_PATTERN, modelsPath);
     baseUrl = codexProxyBaseUrl(st.port, st.codexHost);
@@ -709,7 +716,7 @@ function ownProviderNames(cfg: bridge.AppConfig): string[] {
   return [...new Set([cfg.provider, ...(cfg.knownProviders ?? [])])].filter((n) => n.length > 0);
 }
 
-export async function codexStatus(): Promise<string[]> {
+export async function codexStatus(cfg?: bridge.AppConfig): Promise<string[]> {
   const home = await bridge.codexHome();
   const configPath = await bridge.joinPath(home, "config.toml");
   const modelsPath = await bridge.joinPath(home, "models.json");
@@ -719,17 +726,22 @@ export async function codexStatus(): Promise<string[]> {
     authJsonExists: await bridge.exists(authPath),
   });
   const cli = await detectAgentCli("codex");
+  const directChatgpt = !!cfg && cfg.codexAccount !== "official" && resolvedCodexBaseUrlSource(cfg) === "chatgpt";
   let proxyLine = `转换代理: 未启用`;
-  try {
-    const p = await bridge.proxyStatus();
-    if (p.running) {
-      proxyLine = `转换代理: 运行中 (http://${p.codexHost ?? "localhost"}:${p.port},规则 ${p.pattern ?? "-"},→ ${p.upstream ?? "?"})`;
-      if (p.hijackWarning) proxyLine += `\n⚠️ ${p.hijackWarning}`;
-    } else {
-      proxyLine = `转换代理: 未运行(代理模式开启但进程不在,Codex 请求会失败,请重跑「配置」)`;
+  if (directChatgpt) {
+    proxyLine = `Codex 端点: ChatGPT 兼容端点 ${cfg!.chatgptBaseUrl.trim()}(直连,绕过本机转换代理)`;
+  } else {
+    try {
+      const p = await bridge.proxyStatus();
+      if (p.running) {
+        proxyLine = `转换代理: 运行中 (http://${p.codexHost ?? "localhost"}:${p.port},规则 ${p.pattern ?? "-"},→ ${p.upstream ?? "?"})`;
+        if (p.hijackWarning) proxyLine += `\n⚠️ ${p.hijackWarning}`;
+      } else {
+        proxyLine = `转换代理: 未运行(代理模式开启但进程不在,Codex 请求会失败,请重跑「配置」)`;
+      }
+    } catch {
+      proxyLine = `转换代理: 状态查询失败`;
     }
-  } catch {
-    proxyLine = `转换代理: 状态查询失败`;
   }
   return [
     `Codex home: ${home}`,
@@ -1206,7 +1218,7 @@ export async function configureOpenCode(cfg: bridge.AppConfig, modelIds: string[
   const originalAuth = await bridge.readFileOrEmpty(authPath);
   const p1 = patchOpenCodeConfig(originalJson, {
     providerName: cfg.provider,
-    displayName: cfg.displayName,
+    displayName: cfg.displayName || cfg.provider,
     baseUrl: cfg.baseUrl,
     models: resolved,
     defaultModel,

@@ -118,8 +118,11 @@ axon-llm-dispenser/
 ```json
 {
   "provider": "axon",
+  "displayName": "",
   "baseUrl": "https://...",
   "apiKey": "sk-...",
+  "anthropicBaseUrl": "",
+  "chatgptBaseUrl": "",
   "defaultModel": "deepseek-v4-flash"
 }
 ```

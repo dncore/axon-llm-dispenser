@@ -176,12 +176,13 @@ function build(): void {
   const connPanel = h("div", { class: "conn-panel", id: "conn-panel" }, [
     h("div", { class: "grid2" }, [
       field("Provider 名", "input-provider", "各工具中的路由名(默认 axon)", "axon"),
-      field("配置名(可留空)", "input-display", "连接列表与各工具里显示的名字;留空则用 Provider 名", "Axon"),
+      field("显示名", "input-display", "axon", ""),
     ]),
     field("Base URL", "input-base", "OpenAI 兼容网关地址,如 https://gateway.example/v1", ""),
     h("div", { id: "proxy-endpoint-hint", class: "hint proxy-endpoint-hint", hidden: "hidden" }, []),
     field("API Key", "input-key", "网关凭据", "", "password", true),
-    field("Anthropic 端点(Claude 用,可留空)", "input-anthropic", "留空自动推导:/api/v1 → /api/anthropic", ""),
+    endpointSection("Anthropic 端点", "input-anthropic", "留空自动推导:/api/v1 → /api/anthropic", "Claude 专用；留空时根据 Base URL 自动推导。"),
+    endpointSection("ChatGPT 兼容端点", "input-chatgpt", "留空则与 Base URL 一致", "仅用于配置 Codex 的 base_url；留空时自动使用 Base URL。"),
     h("div", { class: "row conn-actions" }, [
       h("button", { id: "btn-test", class: "btn", type: "button", title: "连接并保存:拉取模型列表,成功后设为当前连接" }, ["连接并保存"]),
       h("button", { id: "btn-set-active", class: "btn btn-ghost", type: "button", title: "只切换为当前连接,不重新拉取模型" }, ["设为当前"]),
@@ -197,6 +198,7 @@ function build(): void {
       el.removeAttribute("aria-invalid");
     });
   });
+  connPanel.querySelector<HTMLInputElement>("#input-provider")?.addEventListener("input", syncDisplayPlaceholder);
 
   const modelsCard = h("section", { class: "card models-sidebar card-lockable" }, [
     h("h2", { class: "models-title", "aria-label": "模型列表" }, [
@@ -302,6 +304,41 @@ function build(): void {
     window.clearTimeout(actionResizeTimer);
     actionResizeTimer = window.setTimeout(() => syncActionSlots(), 120);
   });
+}
+
+/** 连接管理里的可选端点区:默认折叠;有值时 summary 显示绿点。 */
+function endpointSection(title: string, inputId: string, placeholder: string, hint: string): El {
+  const dot = h("span", {
+    class: "endpoint-dot",
+    "data-dot-for": inputId,
+    hidden: "hidden",
+    title: "已填写",
+    "aria-label": "已填写",
+  }, []);
+  const input = h("input", { id: inputId, class: "input", type: "text", placeholder });
+  input.addEventListener("input", () => updateEndpointDot(inputId));
+  return h("details", { class: "endpoint-section", "data-endpoint": inputId }, [
+    h("summary", { class: "endpoint-summary" }, [
+      h("span", { class: "endpoint-summary-title" }, [title]),
+      dot,
+      h("span", { class: "endpoint-chevron", "aria-hidden": "true" }, ["▸"]),
+    ]),
+    h("div", { class: "endpoint-body" }, [input, h("div", { class: "hint" }, [hint])]),
+  ]);
+}
+
+function updateEndpointDot(inputId: string): void {
+  const input = document.getElementById(inputId) as HTMLInputElement | null;
+  const dot = document.querySelector<HTMLElement>(`[data-dot-for="${inputId}"]`);
+  if (dot) dot.hidden = !input?.value.trim();
+}
+
+/** 显示名留空时,placeholder 继承 Provider 名。 */
+function syncDisplayPlaceholder(): void {
+  const display = document.getElementById("input-display") as HTMLInputElement | null;
+  const provider = document.getElementById("input-provider") as HTMLInputElement | null;
+  if (!display || !provider) return;
+  display.placeholder = provider.value.trim() || appcfg.DEFAULT_PROVIDER_NAME;
 }
 
 function field(label: string, id: string, placeholder: string, value: string, type = "text", reveal = false): El {
@@ -669,12 +706,16 @@ function syncProxyEndpointHint(): void {
   if (!el) return;
   const parts: string[] = [];
   if (config.claudeProxy?.enabled) parts.push(`Claude → http://localhost:${config.claudeProxy.port ?? CLAUDE_PROXY_DEFAULT_PORT}`);
-  if (config.codexAccount !== "official" && (config.codexProxy?.enabled ?? true)) {
-    parts.push(`Codex → http://localhost:${config.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT}`);
+  if (config.codexAccount !== "official") {
+    if (appcfg.resolvedCodexBaseUrlSource(config) === "chatgpt") {
+      parts.push(`Codex → ${config.chatgptBaseUrl.trim()} (ChatGPT 兼容端点直连)`);
+    } else if (config.codexProxy?.enabled ?? true) {
+      parts.push(`Codex → http://localhost:${config.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT}`);
+    }
   }
   el.hidden = parts.length === 0;
   el.textContent = parts.length > 0
-    ? `代理端点: ${parts.join(" · ")}(写入 Agent;Base URL 仍是网关上游,不会被改写)`
+    ? `生效端点: ${parts.join(" · ")}`
     : "";
 }
 
@@ -790,9 +831,9 @@ function syncCodexAccountToggle(): void {
     input.checked = on;
     input.closest(".seg-item")?.classList.toggle("active", on);
   });
-  // 官方账号模式不使用本 app 网关:代理开关隐藏(进程在 setCodexAccount 里停掉)
+  // 官方账号模式或 ChatGPT 兼容端点直连时,Codex 不走本机转换代理
   const wrap = document.getElementById("codex-proxy-wrap");
-  if (wrap) wrap.hidden = config.codexAccount === "official";
+  if (wrap) wrap.hidden = config.codexAccount === "official" || appcfg.resolvedCodexBaseUrlSource(config) === "chatgpt";
 }
 
 /** 切换账号模式:落盘后立刻按新模式改写 config.toml(已接入 Codex 时)。 */
@@ -846,6 +887,7 @@ function gatewayChip(): El {
   const chip = h("button", { id: "gw-chip", class: "gw-chip", type: "button", title: "连接管理:切换或维护网关连接" }, [
     h("span", { id: "conn-status", class: "conn-status-dot status-idle", title: "未测试连接" }, []),
     h("span", { id: "gw-name", class: "gw-name" }, ["未连接"]),
+    h("span", { class: "gw-chip-caret", "aria-hidden": "true" }, ["▾"]),
   ]);
   chip.addEventListener("click", () => openProfileModal());
   return chip;
@@ -855,11 +897,12 @@ function gatewayChip(): El {
 function renderGatewayChip(): void {
   const name = document.getElementById("gw-name");
   const p = appcfg.activeProfile(config);
-  if (name) name.textContent = p?.displayName || p?.provider || "未连接";
+  const label = p ? appcfg.effectiveDisplayName(p) : "";
+  if (name) name.textContent = label || "未连接";
   const chip = document.getElementById("gw-chip");
   if (chip) {
     chip.title = p?.baseUrl
-      ? `连接管理:${p.displayName || p.provider} · ${p.baseUrl}${p.apiKey ? "" : "(未填 API Key)"}`
+      ? `连接管理:${label} · ${p.baseUrl}${p.apiKey ? "" : "(未填 API Key)"}`
       : "连接管理:尚未配置网关";
   }
 }
@@ -1880,10 +1923,11 @@ function editingProfile(): appcfg.GatewayProfile | undefined {
 /** 读表单 → 写进「正在编辑」的 profile;若它正是当前连接,同步顶层视图。 */
 function readFields(): void {
   const provider = ($("input-provider") as HTMLInputElement).value.trim() || "axon";
-  const displayName = ($("input-display") as HTMLInputElement).value.trim() || provider;
+  const displayName = ($("input-display") as HTMLInputElement).value.trim();
   const baseUrl = ($("input-base") as HTMLInputElement).value.trim();
   const apiKey = ($("input-key") as HTMLInputElement).value.trim();
   const anthropicBaseUrl = ($("input-anthropic") as HTMLInputElement).value.trim();
+  const chatgptBaseUrl = ($("input-chatgpt") as HTMLInputElement).value.trim();
   const p = editingProfile();
   if (p) {
     p.provider = provider;
@@ -1891,6 +1935,7 @@ function readFields(): void {
     p.baseUrl = baseUrl;
     p.apiKey = apiKey;
     p.anthropicBaseUrl = anthropicBaseUrl;
+    p.chatgptBaseUrl = chatgptBaseUrl;
     editingProfileId = p.id;
   }
   if (!p || p.id === config.activeProfileId) {
@@ -1899,6 +1944,7 @@ function readFields(): void {
     config.baseUrl = baseUrl;
     config.apiKey = apiKey;
     config.anthropicBaseUrl = anthropicBaseUrl;
+    config.chatgptBaseUrl = chatgptBaseUrl;
   }
   config.excludeDoubao = ($("chk-exclude-doubao") as HTMLInputElement).checked;
 }
@@ -1911,11 +1957,15 @@ function validateForm(): FormError[] {
   const provider = ($("input-provider") as HTMLInputElement).value.trim();
   const base = ($("input-base") as HTMLInputElement).value.trim();
   const key = ($("input-key") as HTMLInputElement).value.trim();
+  const chatgptBase = ($("input-chatgpt") as HTMLInputElement).value.trim();
   const errs: FormError[] = [];
   if (!provider) errs.push({ id: "input-provider", label: "Provider 名" });
   if (!base) errs.push({ id: "input-base", label: "Base URL" });
   else if (!/^https?:\/\/[^\s]+$/i.test(base)) errs.push({ id: "input-base", label: "Base URL 格式(http:// 或 https://)" });
   if (!key) errs.push({ id: "input-key", label: "API Key" });
+  if (chatgptBase && !/^https?:\/\/[^\s]+$/i.test(chatgptBase)) {
+    errs.push({ id: "input-chatgpt", label: "ChatGPT 兼容端点格式(http:// 或 https://)" });
+  }
   return errs;
 }
 
@@ -1934,6 +1984,8 @@ function showFormErrors(errs: FormError[]): void {
     if (!el) continue;
     el.classList.add("invalid");
     el.setAttribute("aria-invalid", "true");
+    const details = el.closest("details.endpoint-section") as HTMLDetailsElement | null;
+    if (details) details.open = true;
   }
   document.getElementById(errs[0]?.id ?? "")?.focus();
   notify(`请先补全必填项:${errs.map((e) => e.label).join("、")}`, "error");
@@ -1944,8 +1996,12 @@ function fillFormFromProfile(p: appcfg.GatewayProfile): void {
   ($("input-display") as HTMLInputElement).value = p.displayName;
   ($("input-base") as HTMLInputElement).value = p.baseUrl;
   ($("input-key") as HTMLInputElement).value = p.apiKey;
-  ($("input-anthropic") as HTMLInputElement).value = p.anthropicBaseUrl;
+  ($("input-anthropic") as HTMLInputElement).value = p.anthropicBaseUrl ?? "";
+  ($("input-chatgpt") as HTMLInputElement).value = p.chatgptBaseUrl ?? "";
   ($("chk-exclude-doubao") as HTMLInputElement).checked = config.excludeDoubao;
+  syncDisplayPlaceholder();
+  updateEndpointDot("input-anthropic");
+  updateEndpointDot("input-chatgpt");
   syncCodexAccountToggle();
 }
 
@@ -1988,7 +2044,7 @@ function readModelIds(): string[] {
 function agentStatusLoader(tool: string): () => Promise<string[]> {
   switch (tool) {
     case "claude": return () => flows.claudeStatus();
-    case "codex": return () => flows.codexStatus();
+    case "codex": return () => flows.codexStatus(config);
     case "reasonix": return () => flows.reasonixStatus(config);
     case "dsh": return () => flows.dshStatus(config);
     case "grok": return () => flows.grokStatus(config);
@@ -2571,6 +2627,92 @@ function openCodexModelPicker(ids: string[], preselect: string[], cap: number, d
   });
 }
 
+/** Codex 端点选择弹窗:ChatGPT 兼容端点有值时默认选中;留空时自动使用 Base URL。 */
+function openCodexEndpointModal(cfg: bridge.AppConfig): Promise<appcfg.CodexBaseUrlSource | null> {
+  return new Promise((resolve) => {
+    const chatgptUrl = cfg.chatgptBaseUrl.trim();
+    const baseUrl = cfg.baseUrl.trim();
+    const defaultChoice = appcfg.resolvedCodexBaseUrlSource(cfg);
+    const proxyOn = cfg.codexProxy?.enabled ?? true;
+    const proxyPort = cfg.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT;
+
+    const overlay = h("div", { class: "modal-overlay" }, []);
+    const chatgptRadio = h("input", { type: "radio", name: "codex-base-source", value: "chatgpt" }) as HTMLInputElement;
+    chatgptRadio.checked = defaultChoice === "chatgpt";
+    chatgptRadio.disabled = !chatgptUrl;
+    const baseRadio = h("input", { type: "radio", name: "codex-base-source", value: "base" }) as HTMLInputElement;
+    baseRadio.checked = defaultChoice === "base";
+
+    let syncOptionStyles: () => void = () => {};
+    const makeOption = (
+      value: appcfg.CodexBaseUrlSource,
+      title: string,
+      url: string,
+      desc: string,
+      radio: HTMLInputElement,
+    ): El => {
+      const label = h("label", { class: "codex-endpoint-option" }, [
+        radio,
+        h("div", { class: "codex-endpoint-content" }, [
+          h("div", { class: "codex-endpoint-title" }, [title]),
+          h("div", { class: "codex-endpoint-url" }, [url]),
+          h("div", { class: "codex-endpoint-desc" }, [desc]),
+        ]),
+      ]);
+      if (radio.checked) label.classList.add("selected");
+      if (radio.disabled) label.classList.add("disabled");
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        chatgptRadio.checked = value === "chatgpt";
+        baseRadio.checked = value === "base";
+        syncOptionStyles();
+      });
+      return label;
+    };
+    const options = [
+      makeOption(
+        "chatgpt",
+        "ChatGPT 兼容端点",
+        chatgptUrl || "未配置（自动使用 Base URL）",
+        chatgptUrl ? "直连该端点，不经过本机转换代理" : "兼容端点留空时自动使用 Base URL",
+        chatgptRadio,
+      ),
+      makeOption(
+        "base",
+        "Base URL",
+        baseUrl || "(未填写)",
+        proxyOn ? `经本机转换代理 localhost:${proxyPort}（Responses → Chat）` : "直连网关（转换代理已关闭）",
+        baseRadio,
+      ),
+    ];
+    syncOptionStyles = () => {
+      chatgptRadio.closest(".codex-endpoint-option")?.classList.toggle("selected", chatgptRadio.checked);
+      baseRadio.closest(".codex-endpoint-option")?.classList.toggle("selected", baseRadio.checked);
+    };
+
+    const cancel = h("button", { class: "btn btn-ghost", type: "button" }, ["取消"]);
+    const ok = h("button", { class: "btn", type: "button", id: "btn-codex-endpoint-ok", "data-autofocus": "" }, ["确认"]);
+    const modal = h("div", { class: "modal codex-config-modal" }, [
+      h("h3", {}, ["配置 Codex"]),
+      h("div", { class: "modal-sub" }, ["选择 Codex 使用的 base_url；其它配置保留，文件被外部改动过时自动备份。"]),
+      h("div", { class: "codex-endpoint-options", role: "radiogroup", "aria-label": "Codex 端点" }, options),
+      h("div", { class: "modal-footer" }, [cancel, ok]),
+    ]);
+    const close = (result: appcfg.CodexBaseUrlSource | null): void => {
+      overlay.remove();
+      resolve(result);
+    };
+    cancel.addEventListener("click", () => close(null));
+    ok.addEventListener("click", () => close(chatgptRadio.checked ? "chatgpt" : "base"));
+    overlayDismissers.set(overlay, () => close(null));
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close(null);
+    });
+    overlay.append(modal);
+    document.body.append(overlay);
+  });
+}
+
 /** Codex 可见集合记忆(上次的选择 + 当时的模型列表)。 */
 function codexMemory(): { listed?: string[]; known?: string[] } {
   return { listed: config.codexListed, known: config.codexKnown };
@@ -2989,7 +3131,7 @@ function renderProfileList(): void {
       type: "button",
     }, [
       h("span", { class: `profile-dot${isActive ? " on" : ""}` }, []),
-      h("span", { class: "profile-name" }, [p.displayName || p.provider || "未命名"]),
+      h("span", { class: "profile-name" }, [appcfg.effectiveDisplayName(p) || "未命名"]),
       h("span", { class: "profile-host" }, [p.baseUrl ? profileHost(p.baseUrl) : "未配置地址"]),
       ...(isActive ? [h("span", { class: "profile-badge" }, ["当前"])] : []),
       h("span", { class: "profile-chevron" }, [p.id === editingProfileId ? "▾" : "▸"]),
@@ -3004,7 +3146,7 @@ function renderProfileList(): void {
   }
   const title = document.getElementById("profile-detail-title");
   const cur = editingProfile();
-  if (title) title.textContent = cur ? `${cur.displayName || cur.provider} · 详情` : "详情";
+  if (title) title.textContent = cur ? `${appcfg.effectiveDisplayName(cur)} · 详情` : "详情";
   // 正在编辑的就是当前连接时,「设为当前」没有意义
   const setBtn = document.getElementById("btn-set-active") as HTMLElement | null;
   if (setBtn) setBtn.hidden = !!cur && cur.id === config.activeProfileId;
@@ -3031,6 +3173,7 @@ function openProfileModal(): void {
   document.body.append(overlay);
   (modal.querySelector(".profile-detail") as El).append($("conn-panel"));
   $("conn-panel").hidden = false;
+  modal.querySelectorAll<HTMLDetailsElement>("details.endpoint-section").forEach((d) => { d.open = false; });
   profileOverlay = overlay;
   overlayDismissers.set(overlay, closeProfileModal);
   overlay.addEventListener("click", (e) => {
@@ -3039,7 +3182,7 @@ function openProfileModal(): void {
   $("btn-profile-close").addEventListener("click", closeProfileModal);
   $("btn-profile-new").addEventListener("click", () => {
     readFields();
-    const p = appcfg.blankProfile(`配置 ${config.profiles.length + 1}`);
+    const p = appcfg.blankProfile();
     config.profiles.push(p);
     editingProfileId = p.id;
     fillFormFromProfile(p);
@@ -3070,8 +3213,11 @@ function closeProfileModal(): void {
 
 /** 按当前配置拉起(或重启)Codex 转换代理;profile 切换后必须重跑。 */
 async function ensureCodexProxy(): Promise<boolean> {
-  // 官方账号模式不使用本 app 的网关,转换代理必须停用
-  if (config.codexAccount === "official") return false;
+  // 官方账号模式或 ChatGPT 兼容端点直连时不走本机转换代理:顺手停掉旧进程,避免遗留
+  if (config.codexAccount === "official" || appcfg.resolvedCodexBaseUrlSource(config) === "chatgpt") {
+    await bridge.proxyStop().catch(() => {});
+    return false;
+  }
   if (!(config.codexProxy?.enabled ?? true) || !config.baseUrl) return false;
   try {
     const codexHome = await bridge.codexHome();
@@ -3579,7 +3725,7 @@ function bind(): void {
   $("btn-set-active").addEventListener("click", () =>
     run("设为当前连接", async () => {
       if (!(await activateEditingProfile({ test: false }))) return;
-      notify(`当前连接已切换为「${config.displayName}」`, "info");
+      notify(`当前连接已切换为「${appcfg.effectiveDisplayName(config)}」`, "info");
     }),
   );
 
@@ -3591,7 +3737,7 @@ function bind(): void {
       notify("至少保留一套连接配置,无法删除最后一套", "error");
       return;
     }
-    confirmDialog(`将删除连接「${p.displayName || p.provider}」;各 Agent 已写入的配置不受影响。`, () => {
+    confirmDialog(`将删除连接「${appcfg.effectiveDisplayName(p)}」;各 Agent 已写入的配置不受影响。`, () => {
       void run("删除连接", async () => {
         const wasActive = p.id === config.activeProfileId;
         config.profiles = config.profiles.filter((x) => x.id !== p.id);
@@ -3618,7 +3764,7 @@ function bind(): void {
     run("连接并保存", async () => {
       if (!(await activateEditingProfile({ test: true }))) return;
       const path = await persistConfig();
-      notify(`已切换到「${config.displayName}」并保存: ${path}`, "info");
+      notify(`已切换到「${appcfg.effectiveDisplayName(config)}」并保存: ${path}`, "info");
     }),
   );
 
@@ -3642,12 +3788,20 @@ function bind(): void {
       // 可见模型超上限时先让用户在上限内挑选(取消则中止)
       const listed = await resolveCodexListed(ids);
       if (!listed) return;
-      const ok = await confirmDialogAsync("将更新 Codex 的接入配置:写入 config.toml / models.json 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?");
-      if (!ok) return;
+      if (config.codexAccount === "official") {
+        const ok = await confirmDialogAsync("将更新 Codex 的接入配置:写入 config.toml / models.json 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?");
+        if (!ok) return;
+      } else {
+        const source = await openCodexEndpointModal(config);
+        if (!source) return;
+        config.codexBaseUrlSource = source;
+      }
       const r = await flows.configureCodex(config, ids, listed);
       log(r.lines);
       rememberCodexChoice(listed, ids);
       await persistConfig().catch(() => {});
+      syncCodexAccountToggle();
+      syncProxyEndpointHint();
       void detectAgentConfigOne("codex");
     }),
   );
@@ -3671,7 +3825,7 @@ function bind(): void {
 
   $("btn-codex-status").addEventListener("click", () => {
     readFields();
-    void openAgentStatus("codex", "Codex", () => flows.codexStatus());
+    void openAgentStatus("codex", "Codex", () => flows.codexStatus(config));
   });
 
   $("btn-codex-restore").addEventListener("click", () => openRestoreModal("codex"));

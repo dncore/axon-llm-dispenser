@@ -47,7 +47,7 @@ brew install --cask axon-llm-dispenser
 
 ## 快速开始
 
-1. 首次启动自动弹出「连接管理」，填 Provider 名、Base URL、API Key（Anthropic 端点可留空）。之后点 header 左侧的网关状态随时打开。
+1. 首次启动自动弹出「连接管理」，填 Provider 名、Base URL、API Key。显示名、Anthropic 端点、ChatGPT 兼容端点都可留空（点击折叠项按需展开）。之后点 header 左上角的连接按钮随时打开。
 2. 点「连接并保存」拉取模型列表。
 3. 在「工具接入」点目标 Agent 的「**配置**」并确认——写入它的官方配置文件。只想更新模型列表时用「同步」。
 4. 换网关：header → 连接管理 → 切换或新建 → 「连接并保存」→ 逐个 Agent 点「配置」。
@@ -74,11 +74,13 @@ brew install --cask axon-llm-dispenser
 
 ### 连接管理
 
-- **多套连接（profile）**：彼此平级，没有预置模式。每套含 Provider 名、配置名、Base URL、API Key、Anthropic 端点、模型列表；`当前` 标记的那套供所有 Agent 使用。
-- **配置名即显示名**：header 与各工具都用它，留空则回落到 Provider 名。
+- **多套连接（profile）**：彼此平级，没有预置模式。每套含 Provider 名、显示名、Base URL、API Key、Anthropic 端点、ChatGPT 兼容端点、模型列表；`当前` 标记的那套供所有 Agent 使用。
+- **显示名默认留空**：留空时 placeholder 自动继承 Provider 名，header 与各工具也回落到 Provider 名。
+- **Anthropic / ChatGPT 兼容端点默认折叠**：已填写时折叠标题旁显示绿点，点击展开编辑。Anthropic 端点留空按 Base URL 自动推导；ChatGPT 兼容端点留空则与 Base URL 一致，且只用于 Codex 的 `base_url`。
 - **三种提交语义**：「连接并保存」= 拉取成功后才设为当前；「设为当前」= 只切换不重拉；「保存」= 只落盘不切换。
 - **必填校验**：Provider 名、Base URL（须 `http(s)://`）、API Key 缺项标红；至少保留一套连接。
-- **Codex 账号模式二选一**（切换需二次确认）：自建网关（默认，写 `model_provider` / `model` / `model_catalog_json` 并经本机代理）/ 官方账号（撤掉这三项走 ChatGPT 登录，`[model_providers.*]` 段保留以便切回）。
+- **Codex 账号模式二选一**（切换需二次确认）：自建网关（默认，写 `model_provider` / `model` / `model_catalog_json`）/ 官方账号（撤掉这三项走 ChatGPT 登录，`[model_providers.*]` 段保留以便切回）。
+- **配置 Codex 时选择端点**：弹窗可选「ChatGPT 兼容端点」或「Base URL」；兼容端点有值时默认选它，未填写则自动使用 Base URL。选 ChatGPT 兼容端点时 Codex 直连该端点（不走本机转换代理）；选 Base URL 时沿用当前代理开关。
 - **两个本地转换代理**，开关在各自 Agent 行内：
   - **Codex 代理**（默认开，`localhost:17321`）——Responses→Chat，解决网关 `/responses` 不执行工具调用。
   - **Claude 代理**（默认关，`localhost:17322`）——Anthropic Messages→Chat；网关没有 `/api/anthropic` 时用。

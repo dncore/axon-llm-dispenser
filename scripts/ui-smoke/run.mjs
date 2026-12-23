@@ -793,6 +793,189 @@ async function runScenarios(cdp) {
     await waitFor(`document.getElementById('output').classList.contains('raw') && [...document.querySelectorAll('#output .log-block.log-info div')].some((d) => d.textContent.includes('- Codex:'))`),
   );
   check("日志视图:选择落盘(raw)", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).logView === 'raw'`));
+
+  // ---- 顶部连接管理按钮外观 + 端点折叠区/显示名/ChatGPT 兼容端点 ----
+  const chipShape = await evaluate(`(() => {
+    const b = document.getElementById('gw-chip');
+    const st = getComputedStyle(b);
+    return {
+      border: parseFloat(st.borderTopWidth),
+      background: st.backgroundColor,
+      cursor: st.cursor,
+      caret: !!b.querySelector('.gw-chip-caret'),
+    };
+  })()`);
+  check(
+    "顶部连接管理按钮:有边框/背景/可点击指针与下拉标记",
+    chipShape.border >= 1 && chipShape.background !== 'rgba(0, 0, 0, 0)' && chipShape.cursor === 'pointer' && chipShape.caret,
+    JSON.stringify(chipShape),
+  );
+
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  check("连接管理弹窗打开", await waitFor(`document.querySelectorAll('.profile-row').length === 2`));
+  const endpointDefaults = await evaluate(`[...document.querySelectorAll('#conn-panel details.endpoint-section')].map(d => ({
+    title: d.querySelector('.endpoint-summary-title')?.textContent ?? '',
+    open: d.open,
+    dotHidden: d.querySelector('.endpoint-dot')?.hidden,
+  }))`);
+  check(
+    "连接管理:Anthropic / ChatGPT 兼容端点默认折叠,无值不显示绿点",
+    endpointDefaults.length === 2
+      && endpointDefaults.every(d => d.open === false && d.dotHidden === true)
+      && endpointDefaults[0].title === "Anthropic 端点"
+      && endpointDefaults[1].title === "ChatGPT 兼容端点",
+    JSON.stringify(endpointDefaults),
+  );
+
+  await evaluate(`document.getElementById('btn-profile-new').click()`);
+  const displayDefaults = await evaluate(`(() => {
+    const d = document.getElementById('input-display');
+    const p = document.getElementById('input-provider');
+    return {
+      label: d.closest('label')?.querySelector('.field-label')?.textContent ?? '',
+      value: d.value,
+      placeholder: d.placeholder,
+      provider: p.value,
+    };
+  })()`);
+  check(
+    "新建连接:显示名默认留空,placeholder 继承 Provider 名,label 为「显示名」",
+    displayDefaults.label === "显示名" && displayDefaults.value === "" && displayDefaults.placeholder === displayDefaults.provider,
+    JSON.stringify(displayDefaults),
+  );
+  await evaluate(`(() => {
+    const p = document.getElementById('input-provider');
+    p.value = 'gptgw';
+    p.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  check(
+    "显示名 placeholder 随 Provider 名同步",
+    await evaluate(`document.getElementById('input-display').placeholder === 'gptgw'`),
+  );
+
+  await evaluate(`(() => {
+    document.getElementById('input-base').value = 'https://base.example/v1';
+    document.getElementById('input-key').value = 'sk-new';
+    document.querySelector('details[data-endpoint="input-anthropic"] summary').click();
+    document.querySelector('details[data-endpoint="input-chatgpt"] summary').click();
+    const a = document.getElementById('input-anthropic');
+    a.value = 'https://base.example/api/anthropic';
+    a.dispatchEvent(new Event('input', { bubbles: true }));
+    const c = document.getElementById('input-chatgpt');
+    c.value = 'https://chatgpt.example/v1';
+    c.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  const endpointTyped = await evaluate(`(() => ({
+    open: [...document.querySelectorAll('#conn-panel details.endpoint-section')].every(d => d.open),
+    dots: [...document.querySelectorAll('#conn-panel .endpoint-dot')].map(d => d.hidden),
+  }))()`);
+  check(
+    "端点折叠区可点击展开,有值后显示绿点",
+    endpointTyped.open && endpointTyped.dots.length === 2 && endpointTyped.dots.every(v => v === false),
+    JSON.stringify(endpointTyped),
+  );
+
+  await evaluate(`document.getElementById('btn-test').click()`);
+  check(
+    "显示名留空时:顶部显示名回落到 Provider 名",
+    await waitFor(`document.getElementById('gw-name').textContent === 'gptgw'`),
+    await evaluate(`document.getElementById('gw-name').textContent`),
+  );
+  const savedNewProfile = await evaluate(`(() => {
+    const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
+    const p = c.profiles.find(x => x.id === c.activeProfileId);
+    return { displayName: p?.displayName, chatgptBaseUrl: p?.chatgptBaseUrl, anthropicBaseUrl: p?.anthropicBaseUrl };
+  })()`);
+  check(
+    "连接管理:显示名留空落盘,两个端点的值写入 profile",
+    savedNewProfile.displayName === ""
+      && savedNewProfile.chatgptBaseUrl === "https://chatgpt.example/v1"
+      && savedNewProfile.anthropicBaseUrl === "https://base.example/api/anthropic",
+    JSON.stringify(savedNewProfile),
+  );
+  await evaluate(`document.getElementById('btn-profile-close').click()`);
+  await waitFor(`document.getElementById('conn-panel').hidden`);
+
+  // ---- 配置 Codex:端点选择弹窗,默认优先 ChatGPT 兼容端点;也可切回 Base URL ----
+  await evaluate(`document.getElementById('btn-codex-config').click()`);
+  check("配置 Codex:超上限先弹可见模型选择框", await waitFor(`!!document.querySelector('.picker-row')`));
+  await evaluate(CLICK_MODAL_BTN("确认("));
+  check("配置 Codex:随后弹出端点选择弹窗", await waitFor(`!!document.querySelector('.codex-config-modal')`));
+  const endpointChoice = await evaluate(`(() => ({
+    title: document.querySelector('.codex-config-modal h3')?.textContent ?? '',
+    options: [...document.querySelectorAll('.codex-endpoint-option')].map(o => ({
+      value: o.querySelector('input')?.value,
+      checked: o.querySelector('input')?.checked,
+      disabled: o.querySelector('input')?.disabled,
+      selected: o.classList.contains('selected'),
+      title: o.querySelector('.codex-endpoint-title')?.textContent,
+      url: o.querySelector('.codex-endpoint-url')?.textContent,
+    })),
+  }))()`);
+  check(
+    "Codex 端点弹窗:有 ChatGPT 兼容端点时默认选中它",
+    endpointChoice.title === "配置 Codex"
+      && endpointChoice.options.length === 2
+      && endpointChoice.options[0].value === "chatgpt"
+      && endpointChoice.options[0].checked === true
+      && endpointChoice.options[0].selected === true
+      && endpointChoice.options[0].url === "https://chatgpt.example/v1"
+      && endpointChoice.options[1].value === "base"
+      && endpointChoice.options[1].checked === false,
+    JSON.stringify(endpointChoice),
+  );
+  await evaluate(`document.getElementById('btn-codex-endpoint-ok').click()`);
+  check(
+    "选择 ChatGPT 兼容端点:Codex config.toml 的 base_url 写入该端点(未经本机代理)",
+    await waitFor(`(() => {
+      const t = ${F("/mock/home/.codex/config.toml")};
+      return t.includes('base_url = "https://chatgpt.example/v1"') && !t.includes('http://localhost:17321/api/v1');
+    })()`),
+  );
+  const afterChatgpt = await evaluate(`(() => {
+    const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
+    const p = c.profiles.find(x => x.id === c.activeProfileId);
+    return {
+      source: p?.codexBaseUrlSource,
+      proxyHidden: document.getElementById('codex-proxy-wrap')?.hidden,
+      chatgptBaseUrl: p?.chatgptBaseUrl,
+    };
+  })()`);
+  check(
+    "ChatGPT 兼容端点:来源落盘,Codex 代理开关隐藏",
+    afterChatgpt.source === "chatgpt" && afterChatgpt.chatgptBaseUrl === "https://chatgpt.example/v1" && afterChatgpt.proxyHidden === true,
+    JSON.stringify(afterChatgpt),
+  );
+  check("日志说明 Codex 走 ChatGPT 兼容端点直连", (await evaluate(LOGS)).some((l) => l.includes("ChatGPT 兼容端点") && l.includes("直连")));
+
+  // 再次配置:切回 Base URL,沿用本机转换代理
+  await evaluate(`document.getElementById('btn-codex-config').click()`);
+  check("再次配置 Codex:直接进入端点选择弹窗", await waitFor(`!!document.querySelector('.codex-config-modal')`));
+  await evaluate(`(() => { const r = document.querySelector('input[name="codex-base-source"][value="base"]'); r.click(); return true; })()`);
+  check(
+    "Codex 端点弹窗:可改选 Base URL",
+    await evaluate(`document.querySelector('input[name="codex-base-source"][value="base"]').checked === true && document.querySelector('input[name="codex-base-source"][value="base"]').closest('.codex-endpoint-option').classList.contains('selected')`),
+  );
+  await evaluate(`document.getElementById('btn-codex-endpoint-ok').click()`);
+  check(
+    "选择 Base URL:Codex 端点恢复本机转换代理",
+    await waitFor(`(() => {
+      const t = ${F("/mock/home/.codex/config.toml")};
+      return t.includes('base_url = "http://localhost:17321/api/v1"') && !t.includes('https://chatgpt.example/v1');
+    })()`),
+  );
+  const afterBase = await evaluate(`(() => {
+    const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
+    const p = c.profiles.find(x => x.id === c.activeProfileId);
+    return { source: p?.codexBaseUrlSource, proxyHidden: document.getElementById('codex-proxy-wrap')?.hidden };
+  })()`);
+  check(
+    "选择 Base URL:来源落盘且 Codex 代理开关恢复显示",
+    afterBase.source === "base" && afterBase.proxyHidden === false,
+    JSON.stringify(afterBase),
+  );
 }
 
 // ---------------------------------------------------------------------------
