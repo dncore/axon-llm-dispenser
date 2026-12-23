@@ -711,6 +711,26 @@ button:focus:not(:focus-visible) { outline: none; }
 .agent-ext:hover { filter: brightness(0.97); }
 .agent-ext.updating { animation: agent-pulse 1s ease-in-out infinite; opacity: 0.7; pointer-events: none; }
 
+/* Codex 待重启角标:配置已写入,等待重启客户端 */
+.agent-restart-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-tag);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.agent-restart-badge:hover { filter: brightness(0.97); }
+
 /* 工具接入标题行右侧:批量升级按钮(有可升级项才出现)+ 帮助图标 */
 .tools-title-right { display: flex; align-items: center; gap: 8px; }
 /* 全局操作工具栏:独立一行 + 分隔线,避免与标题同排被误认成列表表头 */
@@ -1146,6 +1166,23 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 .tip-note { color: var(--tooltip-note); padding: 2px 0; }
 
 .claude-preview { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); font-weight: 600; white-space: nowrap; width: 52px; text-align: right; }
+
+/* Codex 模式切换弹窗:只展示关键事实 + 红色重启提示 */
+.codex-switch-modal { width: min(420px, 100%); }
+.mode-facts { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 14px; }
+.mode-fact { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; }
+.mode-fact-label { color: var(--muted); white-space: nowrap; }
+.mode-fact-value { color: var(--text-2); font-weight: 500; text-align: right; }
+.mode-fact-value.warn { color: var(--warn-ink); }
+.restart-required {
+  margin: 0 0 14px;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.restart-modal .restart-required { margin-bottom: 6px; }
+.restart-modal .modal-sub { margin-bottom: 0; }
 
 /* Codex 端点选择弹窗 */
 .codex-config-modal { width: min(560px, 100%); }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { deriveKeyRef, buildResolvedModels, isKnownModel, gatewayOverlayFor, gatewayThinkingDisabled } from "./models";
-import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, removeModelProviderSections, renderCodexModelsJson, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_MAX_LISTED_MODELS, CODX_PROXY_DEFAULT_PORT, CODX_PROXY_CONVERT_PATTERN } from "./codex";
+import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, removeModelProviderSections, renderCodexModelsJson, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, detectCodexAppliedMode, CODX_MAX_LISTED_MODELS, CODX_PROXY_DEFAULT_PORT, CODX_PROXY_CONVERT_PATTERN } from "./codex";
 import { fallbackAutostartChecked } from "./autostart";
 import { patchReasonixProvider, patchReasonixServeAuth } from "./reasonix";
 import { patchDshProvider, patchDshDefaultModel, removeDshOtherProviders, upsertDshCredentialYaml } from "./dsh";
@@ -606,6 +606,16 @@ describe("Codex 账号模式(官方账号 / 自建网关)", () => {
     const once = patchCodexConfigToml(custom, { ...input, account: "official" }).text;
     const twice = patchCodexConfigToml(once, { ...input, account: "official" }).text;
     expect(twice).toBe(once);
+  });
+
+  it("从 config.toml 识别实际生效模式(官方 / 自建 / 未接入)", () => {
+    expect(detectCodexAppliedMode(custom, "gw-a")).toBe("custom");
+    const official = patchCodexConfigToml(custom, { ...input, account: "official" }).text;
+    expect(detectCodexAppliedMode(official, "gw-a")).toBe("official");
+    // 官方模式保留的旧 provider 段不应被误判成自建网关
+    expect(detectCodexAppliedMode(official, "gw-b")).toBe("official");
+    expect(detectCodexAppliedMode("", "gw-a")).toBe("none");
+    expect(detectCodexAppliedMode('model_provider = "other"\n', "gw-a")).toBe("none");
   });
 });
 

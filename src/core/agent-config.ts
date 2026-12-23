@@ -16,6 +16,8 @@ export type AgentConfigCheck = {
   /** 按当前网关配置(含 Codex 代理开关)推导出的期望 baseUrl(展示用)。 */
   expectedBaseUrl: string | null;
   keyMatches: boolean;
+  /** Codex:配置文件里实际生效的账号模式;其它工具不填。 */
+  mode?: "official" | "custom" | "none";
 };
 
 /** 归一化 URL(忽略末尾斜杠)。 */

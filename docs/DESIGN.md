@@ -98,6 +98,7 @@ axon-llm-dispenser/
   UI 弹「Codex 可见模型」选择框让用户在上限内挑，未选中的写 `visibility="hide"`（仍在目录里，可作默认模型 / CLI 指定）。
   选择结果即 models.json 里的可见性，后续刷新/配置沿用（`planCodexListed.current`），不超上限不再打扰。
 - 写前自动备份 `config.toml.bak-<时间戳>` / `models.json.bak-<时间戳>`。
+- 账号模式：官方账号只改 `config.toml`（保留 `auth.json` 与 `models.json`），自建网关写回 provider 指向；UI 切换后直接应用配置，并可一键重启正在运行的 ChatGPT / Codex 桌面客户端。
 
 ### 5.2 Reasonix（`~/.reasonix/`，可 `REASONIX_HOME` 覆盖）
 

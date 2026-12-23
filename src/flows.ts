@@ -5,7 +5,7 @@ import { AGENT_CLIS } from "./core/agents";
 import { buildResolvedModels, deriveKeyRef, gatewayOverlayFor, gatewayThinkingDisabled, isDeepseekModel, type ResolvedModel } from "./core/models";
 import { escapeRegExp, generateToken, jsonStrictness, maskToken, parseJsonc, timestamp, type JsonStrictness } from "./core/util";
 import { BACKUP_KEEP_AUTO, pickStaleAutoBackups } from "./core/backup";
-import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, codexCatalogPlan, removeModelProviderSections, parseCodexStatus, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT, CODX_MAX_LISTED_MODELS, type CodexListedPlan } from "./core/codex";
+import { patchCodexConfigToml, patchCodexCatalog, patchCodexProviderBaseUrl, codexCatalogPlan, removeModelProviderSections, parseCodexStatus, detectCodexAppliedMode, planCodexListed, codexProxyBaseUrl, codexProxyNeeded, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT, CODX_MAX_LISTED_MODELS, type CodexListedPlan } from "./core/codex";
 import { patchReasonixProvider, patchReasonixModels, patchReasonixServeAuth, parseReasonixStatus } from "./core/reasonix";
 import { patchGrokConfigToml, patchGrokModels, parseGrokStatus } from "./core/grok";
 import { patchDshProvider, patchDshProviderModels, patchDshDefaultModel, removeDshOtherProviders, upsertDshCredentialYaml, parseDshStatus, type DshModelEntry } from "./core/dsh";
@@ -160,8 +160,20 @@ export async function detectAgentConfig(tool: string, cfg: bridge.AppConfig): Pr
     }
     case "codex": {
       const configPath = await bridge.joinPath(codexH, "config.toml");
-      found = extractCodexProvider(await bridge.readFileOrEmpty(configPath), cfg.provider);
-      break;
+      const cfgText = await bridge.readFileOrEmpty(configPath);
+      const applied = detectCodexAppliedMode(cfgText, cfg.provider);
+      if (applied === "official") {
+        if (cfg.codexAccount === "official") {
+          return { state: "ok", baseUrl: null, expectedBaseUrl: null, keyMatches: true, mode: "official" };
+        }
+        return { state: "stale", baseUrl: null, expectedBaseUrl: wantUrl, keyMatches: false, mode: "official" };
+      }
+      found = extractCodexProvider(cfgText, cfg.provider);
+      if (cfg.codexAccount === "official") {
+        return { state: applied === "custom" ? "stale" : "missing", baseUrl: found.baseUrl, expectedBaseUrl: null, keyMatches: false, mode: applied };
+      }
+      const check = compareAgentConfig({ baseUrl: wantUrl, apiKey: cfg.apiKey }, found);
+      return { ...check, mode: applied };
     }
     case "reasonix": {
       const configPath = await bridge.joinPath(reasonixH, "config.toml");
@@ -649,10 +661,16 @@ export async function configureCodex(cfg: bridge.AppConfig, modelIds: string[], 
   // 模型目录先规划:保留现有 models.json 里非本 app 写入的条目(兼容用户已有模型);
   // 可见集合沿用现有 models.json(用户上次的选择),上限 CODX_MAX_LISTED_MODELS,超出由 UI 先让用户挑选。
   // 先规划的原因:残留 provider 段清理要用到目录里发现的残留 provider 名。
+  // 官方账号模式不碰 models.json:自建网关的模型目录保留,切回自建时无需重新选择。
   const existingModels = await bridge.readFileOrEmpty(modelsPath);
-  const listedSet = listed ?? planCodexListed(resolved, existingModels, { defaultModel }).listed;
-  const catPlan = codexCatalogPlan(resolved, cfg.provider, existingModels, listedSet, ownProviderNames(cfg));
-  const modelsJson = JSON.stringify({ models: [...catPlan.kept, ...catPlan.entries] }, null, 2) + "\n";
+  let listedSet: string[] = [];
+  let catPlan: ReturnType<typeof codexCatalogPlan> | null = null;
+  let modelsJson: string | null = null;
+  if (!official) {
+    listedSet = listed ?? planCodexListed(resolved, existingModels, { defaultModel }).listed;
+    catPlan = codexCatalogPlan(resolved, cfg.provider, existingModels, listedSet, ownProviderNames(cfg));
+    modelsJson = JSON.stringify({ models: [...catPlan.kept, ...catPlan.entries] }, null, 2) + "\n";
+  }
 
   const cfgText = await bridge.readFileOrEmpty(configPath);
   const patched = patchCodexConfigToml(cfgText, {
@@ -666,20 +684,22 @@ export async function configureCodex(cfg: bridge.AppConfig, modelIds: string[], 
     modelIds: resolved.map((m) => m.id),
   });
   // 残留 provider 段清理:与 models.json 的残留条目同一次判定(只清本 app 写过、且已不在配置里的名字)
-  const orphanNames = [...new Set([...cfg.knownProviders.filter((n) => n !== cfg.provider), ...catPlan.orphanProviders])];
+  const orphanNames = official ? [] : [...new Set([...cfg.knownProviders.filter((n) => n !== cfg.provider), ...(catPlan?.orphanProviders ?? [])])];
   const sections = orphanNames.length > 0 ? removeModelProviderSections(patched.text, orphanNames) : { text: patched.text, removed: [] };
   const nextText = sections.text;
   for (const n of sections.removed) patched.changes.push(`清理残留 provider 段 [model_providers.${n}]`);
 
   // 内容无变化则不写盘、不产生备份
   const written = nextText !== cfgText ? await bridge.writeWithBackup(configPath, nextText) : null;
-  const modelsWritten = modelsJson !== existingModels ? await bridge.writeWithBackup(modelsPath, modelsJson) : null;
+  const modelsWritten = modelsJson !== null && modelsJson !== existingModels ? await bridge.writeWithBackup(modelsPath, modelsJson) : null;
 
   const lines = [
     `config.toml: ${written ? written.path : "无变化,未写入"}`,
     `  ${patched.changes.join(", ") || "无变化"}`,
-    `models.json: ${modelsWritten ? `${modelsWritten.path}(${resolved.length} 个模型,可见 ${listedSet.length} / 隐藏 ${resolved.length - listedSet.length},上限 ${CODX_MAX_LISTED_MODELS})` : "无变化,未写入"}`,
-    ...(catPlan.orphans.length > 0
+    official
+      ? "models.json: 保留原样(未修改)"
+      : `models.json: ${modelsWritten ? `${modelsWritten.path}(${resolved.length} 个模型,可见 ${listedSet.length} / 隐藏 ${resolved.length - listedSet.length},上限 ${CODX_MAX_LISTED_MODELS})` : "无变化,未写入"}`,
+    ...(catPlan && catPlan.orphans.length > 0
       ? [`清理旧 provider 残留 ${catPlan.orphans.length} 条(${catPlan.orphanProviders.join(", ")}: ${catPlan.orphans.slice(0, 5).join(", ")}${catPlan.orphans.length > 5 ? " …" : ""})`]
       : []),
     ...(sections.removed.length > 0 ? [`清理残留 provider 段:${sections.removed.map((n) => `[model_providers.${n}]`).join(", ")}`] : []),
@@ -714,6 +734,11 @@ export async function syncCodexProxyEndpoint(cfg: bridge.AppConfig): Promise<{ c
 /** 本 app 用过的 provider 名(当前值 + 历史值:改过名后旧条目仍属本 app,并可在下架时一并清理)。 */
 function ownProviderNames(cfg: bridge.AppConfig): string[] {
   return [...new Set([cfg.provider, ...(cfg.knownProviders ?? [])])].filter((n) => n.length > 0);
+}
+
+/** Codex 官方登录凭据是否存在(切换官方账号时用于判断是否还要登录)。 */
+export async function codexAuthExists(): Promise<boolean> {
+  return await bridge.exists(await bridge.joinPath(await bridge.codexHome(), "auth.json"));
 }
 
 export async function codexStatus(cfg?: bridge.AppConfig): Promise<string[]> {

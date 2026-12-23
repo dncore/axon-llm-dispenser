@@ -63,6 +63,7 @@ let focusToken = 0;
 
 // 多 Provider:顶层字段始终是「当前激活 profile」的视图(见 core/appconfig.ts)
 let config: bridge.AppConfig = appcfg.cloneConfig(bridge.DEFAULT_CONFIG);
+let restartPromptOpen = false;
 
 // ---------------------------------------------------------------------------
 // 输出面板
@@ -444,7 +445,7 @@ function toolsHelpContent(): El {
     btn("还原", "从备份恢复(可重命名/删除/编辑备份内容;「清理自动备份」按文件保留最近 10 个)"),
     btn("生成", "Reasonix:生成鉴权 Token"),
     btn("关闭", "Reasonix:关闭鉴权"),
-    h("div", { class: "tip-note" }, ["Codex 行右侧的「自建网关 / 官方账号」= 该工具指向本 app 写入的网关,还是用 ChatGPT 官方登录;切换需二次确认"]),
+    h("div", { class: "tip-note" }, ["Codex 行右侧的「自建网关 / 官方账号」= 一键切换并写入配置,随后可重启 ChatGPT / Codex 客户端生效"]),
     h("div", { class: "tip-note" }, ["行内「代理」开关:Codex = Responses→Chat 转换(官方账号模式自动隐藏并停用);Claude = Anthropic Messages→Chat 转换,模型按「配置」里的 Claude 模型映射解析(去 [1m]/[200k] 后缀,claude-*-opus/sonnet/haiku 按角色映射)"]),
   ]);
 }
@@ -806,20 +807,23 @@ async function reapplyClaudeConfig(): Promise<void> {
 // Codex 账号模式:官方账号(ChatGPT 登录)/ 自建网关(本 app 写入)
 // ---------------------------------------------------------------------------
 
-/** Codex 行右侧的 radio 二选一(原生 radio:方向键可切换、读屏能播报)。 */
+/** Codex 行右侧的账号模式:切换即完整应用(写入配置 -> 提示重启),不再要求再点「配置」。 */
 function codexAccountToggle(): El {
   const wrap = h("div", { class: "seg", id: "codex-account-seg", role: "radiogroup", "aria-label": "Codex 账号模式" }, []);
   const item = (mode: appcfg.CodexAccount, text: string, title: string): El => {
     const input = h("input", { type: "radio", name: "codex-account-mode", value: mode });
-    // 原生 radio 的 change 在选中项上触发(方向键切换同样会触发)
     input.addEventListener("change", () => {
-      if (input.checked) void run("切换 Codex 账号模式", () => setCodexAccount(mode));
+      if (input.checked) {
+        void run("切换 Codex 模式", async () => {
+          await switchCodexMode(mode);
+        });
+      }
     });
     return h("label", { class: "seg-item", "data-mode": mode, title }, [input, h("span", {}, [text])]);
   };
   wrap.append(
-    item("custom", "自建网关", "Codex 指向你填写的网关(经本机转换代理);config.toml 写 model_provider / model / model_catalog_json"),
-    item("official", "官方账号", "Codex 用 ChatGPT 登录与自带模型目录:撤掉指向自建 provider 的 model_provider / model / model_catalog_json(provider 段保留,便于切回)"),
+    item("custom", "自建网关", "使用当前连接"),
+    item("official", "官方账号", "使用 ChatGPT 登录"),
   );
   return wrap;
 }
@@ -836,50 +840,183 @@ function syncCodexAccountToggle(): void {
   if (wrap) wrap.hidden = config.codexAccount === "official" || appcfg.resolvedCodexBaseUrlSource(config) === "chatgpt";
 }
 
-/** 切换账号模式:落盘后立刻按新模式改写 config.toml(已接入 Codex 时)。 */
-async function setCodexAccount(mode: appcfg.CodexAccount): Promise<void> {
-  if (config.codexAccount === mode) return;
-  // 两种模式会互斥地改写 config.toml(并启停转换代理),切换前二次确认
-  const ok = await confirmDialogAsync(
-    mode === "official"
-      ? "切换到「官方账号」后,Codex 将改用 ChatGPT 登录:本 app 写入的 model_provider / model / 模型目录会被撤掉,转换代理会关闭。确认切换?"
-      : "切换到「自建网关」后,Codex 将指向当前网关:会改写 config.toml 并启动本机转换代理。确认切换?",
-  );
+/** 切换账号模式弹窗:只列关键事实,其余配置细节不展示。 */
+function codexModeSwitchModal(target: appcfg.CodexAccount, authExists: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    const official = target === "official";
+    const fact = (label: string, value: string, warn = false): El =>
+      h("div", { class: "mode-fact" }, [
+        h("span", { class: "mode-fact-label" }, [label]),
+        h("span", { class: `mode-fact-value${warn ? " warn" : ""}` }, [value]),
+      ]);
+    const facts: El[] = official
+      ? [
+          fact("官方登录", authExists ? "保留，无需重新登录" : "尚未登录，切换后需要登录", !authExists),
+          fact("自建模型列表", "保留"),
+        ]
+      : [fact("官方登录", "保留，无需重新登录")];
+    const overlay = h("div", { class: "modal-overlay" }, []);
+    const cancel = h("button", { class: "btn btn-ghost", type: "button" }, ["取消"]);
+    const ok = h("button", { class: "btn", type: "button", id: "btn-codex-mode-ok" }, ["确认切换"]);
+    const modal = h("div", { class: "modal modal-sm codex-switch-modal" }, [
+      h("h3", {}, [official ? "切换到官方账号" : "切换到自建网关"]),
+      h("div", { class: "mode-facts" }, facts),
+      h("div", { class: "restart-required" }, ["需要重启 ChatGPT 后生效"]),
+      h("div", { class: "modal-footer" }, [cancel, ok]),
+    ]);
+    const close = (result: boolean): void => {
+      overlay.remove();
+      resolve(result);
+    };
+    cancel.addEventListener("click", () => close(false));
+    ok.addEventListener("click", () => close(true));
+    overlayDismissers.set(overlay, () => close(false));
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close(false);
+    });
+    overlay.append(modal);
+    document.body.append(overlay);
+  });
+}
+
+/** 切换并完整应用 Codex 账号模式(不需要用户再点「配置」)。 */
+async function switchCodexMode(mode: appcfg.CodexAccount): Promise<void> {
+  readFields();
+  const prev = config.codexAccount;
+  const authExists = mode === "official" ? await flows.codexAuthExists().catch(() => false) : false;
+  const ok = await codexModeSwitchModal(mode, authExists);
   if (!ok) {
     syncCodexAccountToggle();
     return;
   }
   config.codexAccount = mode;
-  if (mode === "official") {
-    // 官方模式不使用本 app 网关:立即停掉转换代理(偏好保留,切回自建时再拉起)
-    await bridge.proxyStop().catch(() => {});
+  try {
+    if (mode === "official") {
+      await bridge.proxyStop().catch(() => {});
+      const r = await flows.configureCodex(config, []);
+      log(["—— Codex 官方账号 ——", ...r.lines]);
+      await persistConfig().catch(() => {});
+      syncCodexAccountToggle();
+      syncProxyEndpointHint();
+      await detectAgentConfigOne("codex");
+      notify("已切换到官方账号", "info");
+      await promptClientRestart();
+      return;
+    }
+    if (!validateProvider()) {
+      config.codexAccount = prev;
+      syncCodexAccountToggle();
+      return;
+    }
+    const ids = await ensureModels();
+    if (!ids) {
+      config.codexAccount = prev;
+      syncCodexAccountToggle();
+      return;
+    }
+    const listed = await resolveCodexListed(ids);
+    if (!listed) {
+      config.codexAccount = prev;
+      syncCodexAccountToggle();
+      return;
+    }
+    const r = await flows.configureCodex(config, ids, listed);
+    log(["—— Codex 自建网关 ——", ...r.lines]);
+    rememberCodexChoice(listed, ids);
+    if (config.codexProxy?.enabled ?? true) await ensureCodexProxy().catch(() => false);
+    await persistConfig().catch(() => {});
+    syncCodexAccountToggle();
+    syncProxyEndpointHint();
+    await detectAgentConfigOne("codex");
+    notify("已切换到自建网关", "info");
+    await promptClientRestart();
+  } catch (e) {
+    config.codexAccount = prev;
+    syncCodexAccountToggle();
+    throw e;
   }
-  syncCodexAccountToggle();
-  await persistConfig();
-  syncProxyEndpointHint();
-  const chk = await flows.detectAgentConfig("codex", config);
-  const label = mode === "official" ? "官方账号" : "自建网关";
-  if (chk.state === "missing") {
-    notify(`已切换为${label}。Codex 尚未接入本 app 的 provider,下次点「配置」会按该模式写入`, "info");
+}
+
+/** 工具行上的「待重启」角标:用户选择稍后时保留,点击可再次弹出重启提示。 */
+function setCodexPendingRestart(on: boolean): void {
+  const badge = document.getElementById("codex-restart-badge");
+  if (badge) badge.style.display = on ? "" : "none";
+}
+
+/** 配置写入后若检测到正在运行的 ChatGPT / Codex 桌面客户端,弹窗引导一键重启。 */
+async function promptClientRestart(): Promise<void> {
+  if (restartPromptOpen) return;
+  let clients: bridge.RunningDesktopClient[] = [];
+  let detectFailed = false;
+  try {
+    clients = await bridge.listDesktopClients();
+  } catch {
+    detectFailed = true;
+  }
+  if (!detectFailed && clients.length === 0) {
+    setCodexPendingRestart(false);
+    notify("配置已更新，打开 ChatGPT 后生效", "info");
     return;
   }
-  if (mode === "official") {
-    // 官方模式不需要网关模型列表:不写 models.json、不启动转换代理(见 flows.configureCodex)
-    const r = await flows.configureCodex(config, []);
-    log(["—— Codex 账号模式:官方账号 ——", ...r.lines]);
-    notify("Codex 已切到官方账号(ChatGPT 登录 + 自带模型目录);转换代理未启动", "info");
-    void detectAgentConfigOne("codex");
-    return;
-  }
-  const ids = await ensureModels();
-  if (!ids) return;
-  const sel = await resolveCodexListed(ids);
-  if (!sel) return;
-  const r = await flows.configureCodex(config, ids, sel);
-  log(["—— Codex 账号模式:自建网关 ——", ...r.lines]);
-  if (config.codexProxy?.enabled ?? true) void ensureCodexProxy();
-  notify("Codex 已切回自建网关(写入 provider 指向与本机转换代理)", "info");
-  void detectAgentConfigOne("codex");
+  setCodexPendingRestart(true);
+  restartPromptOpen = true;
+  await new Promise<void>((resolve) => {
+    const overlay = h("div", { class: "modal-overlay" }, []);
+    const msg = detectFailed
+      ? "请手动重启 ChatGPT 客户端"
+      : `检测到 ${[...new Set(clients.map((c) => c.name))].join("、")} 正在运行`;
+    const later = h("button", { class: "btn btn-ghost", type: "button" }, [detectFailed ? "我已重启" : "稍后"]);
+    const restartBtn = h("button", { class: "btn", type: "button", id: "btn-restart-client" }, [detectFailed ? "知道了" : "立即重启"]);
+    const modal = h("div", { class: "modal modal-sm restart-modal" }, [
+      h("h3", {}, ["重启 ChatGPT"]),
+      h("div", { class: "restart-required" }, ["需要重启 ChatGPT 后生效"]),
+      h("div", { class: "modal-sub" }, [msg]),
+      h("div", { class: "modal-footer" }, detectFailed ? [restartBtn] : [later, restartBtn]),
+    ]);
+    const close = (): void => {
+      overlay.remove();
+      restartPromptOpen = false;
+      resolve();
+    };
+    later.addEventListener("click", () => {
+      // 稍后:保留待重启角标,等用户下次点击再处理
+      close();
+    });
+    restartBtn.addEventListener("click", () => {
+      if (detectFailed) {
+        setCodexPendingRestart(false);
+        close();
+        return;
+      }
+      restartBtn.setAttribute("disabled", "disabled");
+      restartBtn.textContent = "正在重启…";
+      void bridge
+        .restartDesktopClients()
+        .then((res) => {
+          if (res.failed.length > 0 || res.restarted.length === 0) {
+            notify(`重启失败: ${res.failed.join("、") || "未重启客户端"}`, "error");
+            restartBtn.removeAttribute("disabled");
+            restartBtn.textContent = "立即重启";
+            setCodexPendingRestart(true);
+            return;
+          }
+          setCodexPendingRestart(false);
+          notify(`已重启 ${res.restarted.join("、")}`, "info");
+          close();
+        })
+        .catch((e) => {
+          notify(`重启失败: ${e}`, "error");
+          restartBtn.removeAttribute("disabled");
+          restartBtn.textContent = "立即重启";
+        });
+    });
+    overlayDismissers.set(overlay, close);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close();
+    });
+    overlay.append(modal);
+    document.body.append(overlay);
+  });
 }
 
 /** Header 网关状态:红绿灯 + 当前配置名;地址收进 tooltip,点击打开连接管理。 */
@@ -1266,6 +1403,10 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
     id === "pi"
       ? h("button", { id: "agent-ext-pi", class: "agent-ext", type: "button", style: "display:none", title: "更新 Pi 扩展(packages;pi update --extensions,即点即更,不更新 pi 本体)" }, ["ext"])
       : null;
+  const restartBadge =
+    id === "codex"
+      ? h("button", { id: "codex-restart-badge", class: "agent-restart-badge", type: "button", style: "display:none", title: "点击重启 ChatGPT" }, ["待重启"])
+      : null;
   const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
       h("div", { class: "tool-left" }, [
@@ -1273,11 +1414,18 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
         installIcon(id, name),
         // 配置一致性不再占一列:选中该 Agent 时,状态详情显示在左侧模型卡片顶部
         h("span", { class: "tool-name" }, [name]),
-        // Pi 扩展角标放名字之后,避免把 agent 名与其他行横向错位
+        // Pi 扩展角标 / Codex 待重启角标放名字之后,避免把 agent 名与其他行横向错位
         ...(extBadge ? [extBadge] : []),
+        ...(restartBadge ? [restartBadge] : []),
       ]),
     ]),
   ]);
+  if (restartBadge) {
+    restartBadge.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void promptClientRestart();
+    });
+  }
   renderToolActions(spec, row);
   return row;
 }
@@ -3378,17 +3526,20 @@ function statusRowsEl(rows: StatusRow[]): El {
 
 function statusSummary(tool: string, chk: Awaited<ReturnType<typeof flows.detectAgentConfig>>): El {
   const wrap = h("div", { class: "status-summary" }, []);
-  const official = tool === "codex" && config.codexAccount === "official";
-  const kind = official ? "muted" : chk.state;
-  const text = official
-    ? "官方账号模式(不使用自建 Provider)"
-    : chk.state === "ok"
-      ? "已接入当前网关"
-      : chk.state === "stale"
-        ? "配置待更新"
-        : "未接入当前网关";
+  const wantsOfficial = tool === "codex" && config.codexAccount === "official";
+  const appliedOfficial = tool === "codex" && chk.mode === "official";
+  if (wantsOfficial || appliedOfficial) {
+    const ok = wantsOfficial && appliedOfficial && chk.state === "ok";
+    wrap.append(h("span", { class: `status-badge status-badge-${ok ? "ok" : "stale"}` }, [ok ? "官方账号" : "配置待更新"]));
+    return wrap;
+  }
+  const kind = chk.state;
+  const text = chk.state === "ok"
+    ? "已接入当前网关"
+    : chk.state === "stale"
+      ? "配置待更新"
+      : "未接入当前网关";
   wrap.append(h("span", { class: `status-badge status-badge-${kind}` }, [text]));
-  if (official) return wrap;
   // 只保留有信息量的行:接口一行、不一致时才列期望/鉴权(一致时不再重复"鉴权一致")
   if (chk.baseUrl) {
     wrap.append(h("div", { class: "status-summary-line" }, [h("span", { class: "status-summary-label" }, ["接口"]), h("code", {}, [chk.baseUrl])]));
@@ -3782,27 +3933,34 @@ function bind(): void {
   $("btn-codex-config").addEventListener("click", () =>
     void run("Codex 配置", async () => {
       readFields();
+      if (config.codexAccount === "official") {
+        await bridge.proxyStop().catch(() => {});
+        const r = await flows.configureCodex(config, []);
+        log(["—— Codex 官方账号 ——", ...r.lines]);
+        await persistConfig().catch(() => {});
+        syncCodexAccountToggle();
+        syncProxyEndpointHint();
+        await detectAgentConfigOne("codex");
+        await promptClientRestart();
+        return;
+      }
       if (!validateProvider()) return;
       const ids = await ensureModels();
       if (!ids) return;
       // 可见模型超上限时先让用户在上限内挑选(取消则中止)
       const listed = await resolveCodexListed(ids);
       if (!listed) return;
-      if (config.codexAccount === "official") {
-        const ok = await confirmDialogAsync("将更新 Codex 的接入配置:写入 config.toml / models.json 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?");
-        if (!ok) return;
-      } else {
-        const source = await openCodexEndpointModal(config);
-        if (!source) return;
-        config.codexBaseUrlSource = source;
-      }
+      const source = await openCodexEndpointModal(config);
+      if (!source) return;
+      config.codexBaseUrlSource = source;
       const r = await flows.configureCodex(config, ids, listed);
       log(r.lines);
       rememberCodexChoice(listed, ids);
       await persistConfig().catch(() => {});
       syncCodexAccountToggle();
       syncProxyEndpointHint();
-      void detectAgentConfigOne("codex");
+      await detectAgentConfigOne("codex");
+      await promptClientRestart();
     }),
   );
 

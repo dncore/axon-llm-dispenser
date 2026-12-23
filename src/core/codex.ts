@@ -482,6 +482,16 @@ export function patchCodexCatalog(
   return { text, changes, added: plan.added, removed: plan.removed, orphans: plan.orphans, orphanProviders: plan.orphanProviders, visible: plan.visible, hidden: plan.hidden, unchanged };
 }
 
+/** 从 config.toml 判断当前实际生效的账号模式(与 app 偏好无关)。 */
+export type CodexAppliedMode = "official" | "custom" | "none";
+
+export function detectCodexAppliedMode(cfgText: string, providerName: string): CodexAppliedMode {
+  const provider = cfgText.match(/^model_provider\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+  if (provider === "openai") return "official";
+  if (provider && provider === providerName) return "custom";
+  return "none";
+}
+
 export type CodexStatus = {
   configExists: boolean;
   authJsonExists: boolean;

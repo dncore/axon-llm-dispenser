@@ -79,7 +79,8 @@ brew install --cask axon-llm-dispenser
 - **Anthropic / ChatGPT 兼容端点默认折叠**：已填写时折叠标题旁显示绿点，点击展开编辑。Anthropic 端点留空按 Base URL 自动推导；ChatGPT 兼容端点留空则与 Base URL 一致，且只用于 Codex 的 `base_url`。
 - **三种提交语义**：「连接并保存」= 拉取成功后才设为当前；「设为当前」= 只切换不重拉；「保存」= 只落盘不切换。
 - **必填校验**：Provider 名、Base URL（须 `http(s)://`）、API Key 缺项标红；至少保留一套连接。
-- **Codex 账号模式二选一**（切换需二次确认）：自建网关（默认，写 `model_provider` / `model` / `model_catalog_json`）/ 官方账号（撤掉这三项走 ChatGPT 登录，`[model_providers.*]` 段保留以便切回）。
+- **Codex 账号模式二选一，一键切换并应用**：点「自建网关 / 官方账号」后弹窗只说明关键事实（官方登录是否保留、自建模型列表是否保留），确认后直接写入配置，不再需要再点「配置」。切到官方账号时保留 `auth.json` 与 `models.json`，不会退出官方登录，也不会删除自建模型目录。
+- **重启提示**：切换/更新配置后检测正在运行的 ChatGPT / Codex 桌面客户端，可一键重启（关闭后重新打开）；选择稍后则在 Codex 行留下「待重启」角标，点击可再次弹出重启弹窗。
 - **配置 Codex 时选择端点**：弹窗可选「ChatGPT 兼容端点」或「Base URL」；兼容端点有值时默认选它，未填写则自动使用 Base URL。选 ChatGPT 兼容端点时 Codex 直连该端点（不走本机转换代理）；选 Base URL 时沿用当前代理开关。
 - **两个本地转换代理**，开关在各自 Agent 行内：
   - **Codex 代理**（默认开，`localhost:17321`）——Responses→Chat，解决网关 `/responses` 不执行工具调用。

@@ -3,6 +3,7 @@ mod app_update;
 pub mod claude_proxy;
 pub mod debug_server;
 mod commands;
+mod desktop_client;
 pub mod mcp_search;
 pub mod proxy;
 
@@ -230,6 +231,8 @@ pub fn run() {
             commands::open_url,
             commands::app_version,
             commands::self_exe_path,
+            desktop_client::list_desktop_clients,
+            desktop_client::restart_desktop_clients,
             commands::proxy_start,
             commands::proxy_status,
             commands::proxy_stop,

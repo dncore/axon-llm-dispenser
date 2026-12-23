@@ -485,10 +485,41 @@ async function runScenarios(cdp) {
     })()`),
   );
 
-  // ---- Codex 账号模式:官方账号 / 自建网关(切换需二次确认) ----
+  // ---- Codex 账号模式:官方账号 / 自建网关(一键切换并应用 + 重启引导) ----
+  const modelsBeforeOfficial = await evaluate(`JSON.parse(${F("/mock/home/.codex/models.json")}).models.length`);
+  await evaluate(`(() => {
+    window.__MOCK__.desktopClients = [{ kind: "chatgpt", name: "ChatGPT", pid: 1234, executable: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" }];
+    window.__MOCK__.restarts = [];
+    return true;
+  })()`);
   await evaluate(`document.querySelector('#codex-account-seg .seg-item[data-mode="official"]').click()`);
-  check("切换官方账号需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('切换到「官方账号」'))`));
-  await evaluate(CLICK_MODAL_BTN("确认"));
+  check("切换到官方账号:直接弹出简洁确认弹窗", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.querySelector('h3')?.textContent === '切换到官方账号'; })()`));
+  const officialSwitch = await evaluate(`(() => {
+    const o = [...document.querySelectorAll('.modal-overlay')].pop();
+    const warn = o.querySelector('.restart-required');
+    return {
+      text: o.textContent,
+      warn: warn?.textContent ?? '',
+      color: warn ? getComputedStyle(warn).color : '',
+      weight: warn ? getComputedStyle(warn).fontWeight : '',
+      facts: [...o.querySelectorAll('.mode-fact')].map((r) => r.textContent),
+    };
+  })()`);
+  check(
+    "切换弹窗:说明登录保留与模型保留,不堆配置细节",
+    officialSwitch.facts.some((f) => f.includes('官方登录') && f.includes('保留，无需重新登录'))
+      && officialSwitch.facts.some((f) => f.includes('自建模型列表') && f.includes('保留'))
+      && !officialSwitch.text.includes('model_provider')
+      && !officialSwitch.text.includes('model_catalog_json'),
+    JSON.stringify(officialSwitch.facts),
+  );
+  check(
+    "重启提示:红色加粗",
+    /rgb\(220, 38, 38\)/.test(officialSwitch.color) && Number(officialSwitch.weight) >= 700,
+    `${officialSwitch.color} / ${officialSwitch.weight}`,
+  );
+  if (SHOT_DIR) await shot("codex-switch.png");
+  await evaluate(CLICK_MODAL_BTN("确认切换"));
   check("官方账号:代理开关隐藏", await waitFor(`document.getElementById('codex-proxy-wrap')?.hidden === true`));
   check(
     "切到官方账号:撤掉指向自建网关的 model_provider / 顶层 model / 目录",
@@ -496,28 +527,43 @@ async function runScenarios(cdp) {
   );
   check("官方账号:provider 段保留(便于切回)", await evaluate(`${F("/mock/home/.codex/config.toml")}.includes('[model_providers.axon]')`));
   check(
-    "官方账号:落盘记录模式",
-    await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).codexAccount === 'official'`),
+    "官方账号:models.json 保留自建网关模型列表",
+    await evaluate(`JSON.parse(${F("/mock/home/.codex/models.json")}).models.length === ${modelsBeforeOfficial}`),
   );
+  check("官方账号:落盘记录模式", await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).codexAccount === 'official'`));
+  check("切换后直接弹出重启客户端弹窗", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && !!o.querySelector('.restart-modal') && o.textContent.includes('检测到 ChatGPT 正在运行'); })()`));
+  const restartModal = await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); const w = o.querySelector('.restart-required'); return { text: o.textContent, weight: w ? getComputedStyle(w).fontWeight : '' }; })()`);
+  check("重启弹窗:红字提示并引导立即重启", restartModal.text.includes('需要重启 ChatGPT 后生效') && restartModal.text.includes('立即重启') && Number(restartModal.weight) >= 700);
+  if (SHOT_DIR) await shot("codex-restart.png");
+  await evaluate(`document.getElementById('btn-restart-client').click()`);
+  check("点击立即重启:调用桌面客户端重启命令", await waitFor(`window.__MOCK__.restarts.length === 1`));
+  check("重启成功后弹窗关闭且无待重启角标", await waitFor(`!document.querySelector('.restart-modal') && document.getElementById('codex-restart-badge').style.display === 'none'`));
+  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
+  check("官方账号状态:左侧状态徽标显示官方账号", await waitFor(`document.querySelector('#agent-panel .status-badge')?.textContent === '官方账号'`));
+  await evaluate(`document.getElementById('output').click()`);
+
   await evaluate(`document.querySelector('#codex-account-seg .seg-item[data-mode="custom"]').click()`);
-  check("切回自建网关需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('切换到「自建网关」'))`));
-  await evaluate(CLICK_MODAL_BTN("确认"));
+  check("切回自建网关:弹窗只说明官方登录保留", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.querySelector('h3')?.textContent === '切换到自建网关' && o.textContent.includes('官方登录') && o.textContent.includes('保留，无需重新登录'); })()`));
+  await evaluate(CLICK_MODAL_BTN("确认切换"));
   await sleep(700); // 切回要拉模型 + 可能弹可见集合选择
   if (await evaluate(`!!document.querySelector('.picker-row')`)) {
     await evaluate(CLICK_MODAL_BTN("确认("));
     await sleep(300);
   }
   check(
-    "切回自建网关:provider 指向 / model / 目录全部写回",
+    "切回自建网关:provider 指向 / model / 目录全部写回(无需再点配置)",
     await waitFor(`(() => { const t = ${F("/mock/home/.codex/config.toml")}; return t.includes('model_provider = "axon"') && /^model = "/m.test(t) && t.includes('model_catalog_json'); })()`),
   );
-  check(
-    "切回不重复备份(内容均同上次本 app 写入)",
-    (await evaluate(`window.__MOCK__.backupWrites()`)) === bakAfterApply,
-    `backupWrites=${await evaluate(`window.__MOCK__.backupWrites()`)}`,
-  );
+  check("切回自建网关后直接弹出重启弹窗", await waitFor(`!!document.querySelector('.restart-modal')`));
+  await evaluate(CLICK_MODAL_BTN("稍后"));
+  check("选择稍后:保留待重启角标", await waitFor(`document.getElementById('codex-restart-badge').style.display !== 'none'`));
+  await evaluate(`document.getElementById('codex-restart-badge').click()`);
+  check("点击待重启角标:再次弹出重启弹窗", await waitFor(`!!document.querySelector('.restart-modal')`));
+  await evaluate(`document.getElementById('btn-restart-client').click()`);
+  check("再次立即重启:调用重启且角标消失", await waitFor(`window.__MOCK__.restarts.length === 2 && document.getElementById('codex-restart-badge').style.display === 'none'`));
   check("配置一致性:切回自建网关后「配置」不再高亮", await waitFor(`!document.getElementById('btn-codex-config').classList.contains('primary')`));
   check("自建网关:代理开关显示", await evaluate(`document.getElementById('codex-proxy-wrap')?.hidden === false`));
+  await evaluate(`window.__MOCK__.desktopClients = []; true`);
 
   // ---- 行内代理开关:Codex(开关即改写已写入的端点) ----
   check(

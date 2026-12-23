@@ -143,6 +143,34 @@ export function fetchModels(baseUrl: string, apiKey: string): Promise<ModelInfo[
 }
 
 // ---------------------------------------------------------------------------
+// 桌面客户端(ChatGPT / Codex)检测与重启
+// ---------------------------------------------------------------------------
+
+export type RunningDesktopClient = {
+  kind: string;
+  name: string;
+  pid: number;
+  executable?: string | null;
+};
+
+export type RestartDesktopClientsResult = {
+  restarted: string[];
+  failed: string[];
+  runningBefore: RunningDesktopClient[];
+  runningAfter: RunningDesktopClient[];
+};
+
+/** 列出正在运行的 ChatGPT / Codex 桌面客户端。 */
+export function listDesktopClients(): Promise<RunningDesktopClient[]> {
+  return invoke<RunningDesktopClient[]>("list_desktop_clients");
+}
+
+/** 重启正在运行的 ChatGPT / Codex 桌面客户端;返回重启结果。 */
+export function restartDesktopClients(): Promise<RestartDesktopClientsResult> {
+  return invoke<RestartDesktopClientsResult>("restart_desktop_clients");
+}
+
+// ---------------------------------------------------------------------------
 // Codex Responses 转换代理
 // ---------------------------------------------------------------------------
 

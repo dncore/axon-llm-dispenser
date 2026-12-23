@@ -90,10 +90,11 @@
       },
     }, null, 2) + "\n",
     "/mock/home/.codex/models.json": CATALOG,
+    "/mock/home/.codex/auth.json": JSON.stringify({ tokens: { id_token: "mock" } }, null, 2) + "\n",
     "/mock/home/.claude/settings.json": CLAUDE_SETTINGS,
   });
 
-  const state = { fs: initialFs(), writes: [], calls: [] };
+  const state = { fs: initialFs(), writes: [], calls: [], desktopClients: [], restarts: [] };
   window.__MOCK__ = state;
   window.__MOCK__.gatewayModels = GATEWAY_MODELS;
   /** 写入过 .bak-* 备份的次数(断言「内容同上次本 app 写入时不重复备份」)。 */
@@ -142,6 +143,13 @@
     self_exe_path: () => "/mock/Axon.app/Contents/MacOS/Axon",
     probe_tools_endpoint: (a) => ({ ok: true, status: 200, message: "", sample: `mock ${a.base}` }),
     fetch_models: () => GATEWAY_MODELS.map((id) => ({ id, ownedBy: "mock" })),
+    list_desktop_clients: () => state.desktopClients,
+    restart_desktop_clients: () => {
+      const before = state.desktopClients.map((c) => ({ ...c }));
+      const names = [...new Set(before.map((c) => c.name))];
+      state.restarts.push({ before });
+      return { restarted: names, failed: [], runningBefore: before, runningAfter: before };
+    },
     proxy_start: (a) => ({ port: a.port, pid: 4242, upstream: a.upstreamBaseUrl, pattern: a.convertPattern, codexHost: "localhost", modelsJsonPath: a.modelsJsonPath }),
     proxy_status: () => ({ running: false }),
     proxy_stop: () => null,
