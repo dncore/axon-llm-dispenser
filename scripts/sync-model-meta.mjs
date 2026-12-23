@@ -110,7 +110,18 @@ if (src.includes(BEGIN) && src.includes(END)) {
 }
 
 if (check) {
-  if (next !== src) {
+  // 离线回退(vendor 副本)时拿不到 gist rev:沿用表头里已有的 rev 再比对内容,
+  // 避免「GitHub API 限流/临时不可达」被误报成表漂移(离线回退存在的意义)。
+  let expected = next;
+  if (!online && src.includes(BEGIN) && src.includes(END)) {
+    const m = src.match(/canonical: gist [0-9a-f]{8} @ ([0-9a-f]{8})/);
+    if (m) {
+      const begin = src.indexOf(BEGIN);
+      const end = src.indexOf(END) + END.length;
+      expected = src.slice(0, begin) + renderTable(doc, m[1]) + src.slice(end);
+    }
+  }
+  if (expected !== src) {
     console.log("❌ KNOWN_MODELS 表与 canonical gist 有漂移,运行 npm run sync:models 重新生成");
     process.exit(1);
   }
