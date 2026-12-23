@@ -154,25 +154,21 @@ pub async fn update_macos(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// 启动 brew 子进程并把 stdout/stderr 逐行转成 agent-update-log 事件(前端日志面板可见)。
 #[cfg(target_os = "macos")]
-fn run_brew_upgrade(app: &tauri::AppHandle) -> Result<(), String> {
+fn spawn_brew_streaming(
+    app: &tauri::AppHandle,
+    cmd: &mut std::process::Command,
+) -> Result<std::process::Child, String> {
     use std::io::BufRead;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use tauri::Emitter;
 
-    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-        .iter()
-        .find(|b| std::path::Path::new(b).exists())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "brew".to_string());
-
-    let mut child = Command::new(&brew)
-        .args(["upgrade", "--cask", "axon-llm-dispenser"])
-        .env("HOMEBREW_NO_AUTO_UPDATE", "1") // 跳过 brew update,减少卡顿/耗时
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("启动 brew 升级失败: {e}"))?;
+        .map_err(|e| format!("启动 brew 失败: {e}"))?;
 
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
@@ -192,6 +188,56 @@ fn run_brew_upgrade(app: &tauri::AppHandle) -> Result<(), String> {
             }
         }
     });
+    Ok(child)
+}
+
+#[cfg(target_os = "macos")]
+fn run_brew_upgrade(app: &tauri::AppHandle) -> Result<(), String> {
+    use std::process::Command;
+    use tauri::Emitter;
+
+    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .iter()
+        .find(|b| std::path::Path::new(b).exists())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "brew".to_string());
+
+    // 先刷新 tap:brew 的本地 tap 克隆有缓存,而这里设了 HOMEBREW_NO_AUTO_UPDATE=1 跳过
+    // 自动更新;不刷新的话 `brew upgrade` 会拿旧 cask 判定「已是最新」并 exit 0,
+    // 表现为「确认后重启了但版本没变」。刷新失败(离线/超时)不阻断,继续尝试升级。
+    app.emit("agent-update-log", "── 刷新 Homebrew 索引 (brew update) ──".to_string()).ok();
+    let mut upd = Command::new(&brew);
+    upd.args(["update", "--quiet"])
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1");
+    if let Ok(mut c) = spawn_brew_streaming(app, &mut upd) {
+        let start = std::time::Instant::now();
+        loop {
+            match c.try_wait() {
+                Ok(Some(st)) => {
+                    if !st.success() {
+                        app.emit(
+                            "agent-update-log",
+                            format!("⚠ brew update 退出码 {},继续尝试升级", st.code().unwrap_or(-1)),
+                        )
+                        .ok();
+                    }
+                    break;
+                }
+                Ok(None) if start.elapsed() < Duration::from_secs(120) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => {
+                    let _ = c.kill();
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut upg = Command::new(&brew);
+    upg.args(["upgrade", "--cask", "axon-llm-dispenser"])
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1"); // 已在上面显式 update 过
+    let mut child = spawn_brew_streaming(app, &mut upg)?;
 
     // 升级进行中:cask preflight 的 AppleScript quit 被拦截(lib.rs),保证 bundle 替换完整。
     UPGRADING.store(true, Ordering::SeqCst);

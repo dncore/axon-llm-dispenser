@@ -538,18 +538,75 @@ fn clean_output_line(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// 目录里是否有 node 可执行文件(供 `#!/usr/bin/env node` 脚本型 CLI 判定)。
+fn dir_has_node(dir: &str) -> bool {
+    if dir.is_empty() {
+        return false;
+    }
+    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    Path::new(dir).join(exe).is_file()
+}
+
+/// 候选的 node 目录(按优先级):fnm 默认别名 → pi 官方安装器自带 node →
+/// fnm/nvm 版本目录(高版本在前) → Homebrew / 系统目录。
+/// GUI(LaunchServices)启动的进程 PATH 常只有 /usr/bin:/bin:/usr/sbin:/sbin,
+/// 而 fnm/nvm 只往交互 shell 的 PATH 注入 → 脚本型 CLI 的 `env node` 找不到 node。
+fn node_dir_candidates(home: &str) -> Vec<String> {
+    let mut cands = vec![
+        format!("{home}/.local/share/fnm/aliases/default/bin"),
+        format!("{home}/Library/Application Support/fnm/aliases/default/bin"),
+        format!("{home}/.local/share/pi-node/current/bin"),
+    ];
+    let bases = [
+        ("/.local/share/fnm/node-versions", "installation/bin"),
+        ("/Library/Application Support/fnm/node-versions", "installation/bin"),
+        ("/.nvm/versions/node", "bin"),
+        ("/.fnm/node-versions", "installation/bin"),
+    ];
+    let mut versioned: Vec<(String, String)> = Vec::new();
+    for (suffix, rel) in bases {
+        if let Ok(rd) = std::fs::read_dir(format!("{home}{suffix}")) {
+            for e in rd.flatten() {
+                let dir = e.path().join(rel).to_string_lossy().to_string();
+                if dir_has_node(&dir) {
+                    let ver = e.file_name().to_string_lossy().trim_start_matches('v').to_string();
+                    versioned.push((ver, dir));
+                }
+            }
+        }
+    }
+    versioned.sort_by(|a, b| compare_versions(&b.0, &a.0).cmp(&0));
+    cands.extend(versioned.into_iter().map(|(_, d)| d));
+    cands.push("/opt/homebrew/bin".to_string());
+    cands.push("/usr/local/bin".to_string());
+    cands
+}
+
+/// 找第一个真正含 node 的候选目录。
+fn find_node_dir() -> Option<String> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_default();
+    node_dir_candidates(&home)
+        .into_iter()
+        .find(|d| dir_has_node(d))
+}
+
 /// macOS/Linux 从 GUI(LaunchServices)启动的进程 PATH 常为空或极简,
 /// 导致 `#!/usr/bin/env node` 型脚本(pi/npm/pnpm/bun 等)找不到 node。
 /// 把含 node/npm 的目录前置到子进程 PATH,使 `env node` 能解析:
 ///  - 被调用二进制的父目录(常为 node 全局 bin 目录);
 ///  - 若 bin 是 npm/pnpm 全局 realpath(<root>/lib/node_modules/<pkg>/...),
-///    再前置其 node_root 的 bin 目录(<root>/bin)。
+///    再前置其 node_root 的 bin 目录(<root>/bin);
+///  - 以上仍没有 node 时(fnm/nvm 装的 node、pi 官方安装器的启动壳),补一个含
+///    node 的候选目录(find_node_dir)。
 /// 仅对绝对路径生效;裸命令名交由 PATH 自身解析。
 fn ensure_tool_path(cmd: &mut Command, bin: &str) {
     if bin.is_empty() || !Path::new(bin).is_absolute() {
         return;
     }
     let existing = std::env::var("PATH").unwrap_or_default();
+    let sep = if cfg!(windows) { ';' } else { ':' };
     let mut dirs: Vec<String> = Vec::new();
     if let Some(parent) = Path::new(bin).parent() {
         let d = parent.to_string_lossy().to_string();
@@ -563,9 +620,16 @@ fn ensure_tool_path(cmd: &mut Command, bin: &str) {
             dirs.push(d);
         }
     }
+    if !dirs.iter().any(|d| dir_has_node(d)) && !existing.split(sep).any(dir_has_node) {
+        if let Some(d) = find_node_dir() {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
     let mut new_dirs: Vec<String> = Vec::new();
     for d in dirs {
-        if !existing.split(':').any(|e| e == d) && !new_dirs.contains(&d) {
+        if !existing.split(sep).any(|e| e == d) && !new_dirs.contains(&d) {
             new_dirs.push(d);
         }
     }
@@ -1256,6 +1320,26 @@ fn update_one(app: &AppHandle, entry: AgentEntry) -> UpdateResult {
             error: None,
         };
     };
+
+    // brew 的本地 tap 克隆有缓存,而 apply_noninteractive 设了 HOMEBREW_NO_AUTO_UPDATE=1
+    // 跳过自动更新 → 不先显式 `brew update` 的话,`brew upgrade` 会拿旧 cask/formula
+    // 判定「已是最新」并 exit 0(假成功,升级完版本没变)。刷新失败(离线/超时)不阻断。
+    if det.manager == Manager::Brew {
+        let brew = resolve_brew().unwrap_or_else(|| "brew".to_string());
+        emit_log(app, "── 刷新 Homebrew 索引 (brew update) ──".to_string());
+        match run_streaming(
+            app,
+            &[brew, "update".into(), "--quiet".into()],
+            Duration::from_secs(120),
+        ) {
+            Ok(0) => emit_log(app, "✔ Homebrew 索引已刷新".to_string()),
+            Ok(code) => emit_log(
+                app,
+                format!("⚠ Homebrew 索引刷新失败(退出码 {}),继续尝试升级", code),
+            ),
+            Err(e) => emit_log(app, format!("⚠ Homebrew 索引刷新失败: {e}")),
+        }
+    }
 
     match run_streaming(app, &cmd, Duration::from_secs(120)) {
         Ok(code) => {
@@ -2063,5 +2147,43 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(win, vec!["winget-tui"]);
+    }
+
+    #[test]
+    fn node_dir_candidates_prefers_fnm_default_and_newest_version() {
+        let home = std::env::temp_dir().join(format!("axnode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let v22 = home.join(".local/share/fnm/node-versions/v22.19.0/installation/bin");
+        let v24 = home.join(".local/share/fnm/node-versions/v24.13.0/installation/bin");
+        std::fs::create_dir_all(&v22).unwrap();
+        std::fs::create_dir_all(&v24).unwrap();
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        std::fs::write(v22.join(node_name), b"").unwrap();
+        std::fs::write(v24.join(node_name), b"").unwrap();
+
+        let home_s = home.to_string_lossy().to_string();
+        let cands = node_dir_candidates(&home_s);
+        // fnm default 别名与 pi 自带 node 在最前
+        assert_eq!(cands[0], format!("{home_s}/.local/share/fnm/aliases/default/bin"));
+        assert_eq!(cands[2], format!("{home_s}/.local/share/pi-node/current/bin"));
+        let i24 = cands.iter().position(|d| d.ends_with("v24.13.0/installation/bin")).unwrap();
+        let i22 = cands.iter().position(|d| d.ends_with("v22.19.0/installation/bin")).unwrap();
+        assert!(i24 < i22, "高版本应排前: {cands:?}");
+        // 第一个真正含 node 的候选 = v24
+        let found = cands.into_iter().find(|d| dir_has_node(d)).unwrap();
+        assert_eq!(found, v24.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn dir_has_node_checks_node_file() {
+        let dir = std::env::temp_dir().join(format!("axnode2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!dir_has_node(&dir.to_string_lossy()));
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        std::fs::write(dir.join(node_name), b"").unwrap();
+        assert!(dir_has_node(&dir.to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
