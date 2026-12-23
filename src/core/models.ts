@@ -53,7 +53,7 @@ export const DEFAULT_COMPAT: CompatConfig = {
 };
 
 // @model-meta:begin — 由 scripts/sync-model-meta.mjs 从 canonical gist 生成,勿手改
-// canonical: gist b8931f4c @ 5801cb0a · 153 models
+// canonical: gist b8931f4c @ b981f417 · 157 models
 const KNOWN_MODELS: Record<string, ModelMeta> = {
   "deepseek-chat": { contextWindow: 128000, maxTokens: 8192, reasoning: false, compat: { requiresReasoningContentOnAssistantMessages: true }, deprecated: true },
   "deepseek-coder": { contextWindow: 128000, maxTokens: 8192, reasoning: false, compat: { requiresReasoningContentOnAssistantMessages: true }, deprecated: true },
@@ -171,6 +171,8 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "claude-haiku-5.5": { contextWindow: 1000000, maxTokens: 128000, reasoning: true, input: ["text", "image"] },
   "claude-sonnet-5.5": { contextWindow: 1000000, maxTokens: 128000, reasoning: true, input: ["text", "image"] },
   "claude-opus-5.5": { contextWindow: 1000000, maxTokens: 128000, reasoning: true, input: ["text", "image"] },
+  "claude-sonnet-5.6": { contextWindow: 1000000, maxTokens: 128000, reasoning: true, input: ["text", "image"] },
+  "claude-opus-5.6": { contextWindow: 1000000, maxTokens: 128000, reasoning: true, input: ["text", "image"] },
   "gpt-4o": { contextWindow: 128000, maxTokens: 16384, reasoning: false, input: ["text", "image"] },
   "gpt-4o-mini": { contextWindow: 128000, maxTokens: 16384, reasoning: false, input: ["text", "image"] },
   "gpt-4.1": { contextWindow: 1000000, maxTokens: 32768, reasoning: false, input: ["text", "image"] },
@@ -185,6 +187,7 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "gpt-6.1-sol": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, compat: { maxTokensField: "max_completion_tokens" } },
   "gpt-6.1-terra": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 2.5 }, compat: { supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" }, thinkingLevelMap: { off: "none", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "gpt-6.2-sol": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, compat: { supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" }, thinkingLevelMap: { off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
+  "gpt-6.3-astra": { contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ["text", "image"], cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }, compat: { supportsReasoningEffort: true, maxTokensField: "max_completion_tokens" }, thinkingLevelMap: { off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "gemini-2.5-pro-preview": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
   "gemini-2.5-flash": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
   "gemini-3.1-pro-preview": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"] },
@@ -195,6 +198,7 @@ const KNOWN_MODELS: Record<string, ModelMeta> = {
   "gemini-4-argon": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "gemini-4-carbon": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "high" } },
   "gemini-4-hydrogen": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
+  "gemini-helium": { contextWindow: 1048576, maxTokens: 65536, reasoning: true, input: ["text", "image"], thinkingLevelMap: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "grok-4.6": { name: "Grok 4.6 (xAI)", contextWindow: 500000, maxTokens: 500000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "grok-4.7": { name: "Grok 4.7 (xAI)", contextWindow: 500000, maxTokens: 500000, reasoning: true, input: ["text", "image"], cost: { input: 2, output: 6, cacheRead: 0.5, cacheWrite: 0 }, compat: { supportsReasoningEffort: true }, thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh" } },
   "hy3-preview": { contextWindow: 262144, maxTokens: 16384, reasoning: false },

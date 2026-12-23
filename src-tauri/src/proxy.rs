@@ -633,11 +633,17 @@ fn gpt6_family(model: &str) -> bool {
 }
 
 /// 网关按 id 钉死采样参数的模型(2026-11-04 实测、2026-12-23 复测):
-/// `kimi-k3.1-pro` 只接受 `temperature: 1` 与 `top_p: 0.95`,其它值一律 400;
+/// - `kimi-k3.1-pro`:只接受 `temperature: 1` 与 `top_p: 0.95`,其它值一律 400;
+/// - `claude-opus-5.6` / `claude-sonnet-5.6`:官方已把非默认采样参数标记为不支持,
+///   网关实测非 1.0 / 0.99 的 temperature/top_p 会 400/502(`temperature is deprecated`
+///   或 `Non-default sampling parameters are not supported on this model`)。
 /// 两个参数都省略时网关走默认值(即允许的值)。转换路径直接剥掉它们,
 /// 免得客户端带上采样参数就换来一个 400。
 pub(crate) fn sampling_locked_model(model: &str) -> bool {
-    model.trim().eq_ignore_ascii_case("kimi-k3.1-pro")
+    let m = model.trim();
+    m.eq_ignore_ascii_case("kimi-k3.1-pro")
+        || m.eq_ignore_ascii_case("claude-opus-5.6")
+        || m.eq_ignore_ascii_case("claude-sonnet-5.6")
 }
 
 /// 带工具时采样参数的处理策略。
@@ -683,6 +689,14 @@ fn gpt6_caps(model: &str) -> Gpt6Caps {
             tools_effort: "low",
             force_tools_effort: false,
             sampling: SamplingPolicy::OnTools,
+        },
+        // 2026-12-23 实测:gpt-6.3-astra 的 chat 路由偶发拒绝 temperature(不支持该参数),
+        // 和其它 gpt-6 族同口径;不带工具也偶发 400,所以一律剥掉采样参数。
+        "gpt-6.3-astra" => Gpt6Caps {
+            efforts: GPT6_EFFORTS_SOL,
+            tools_effort: "low",
+            force_tools_effort: false,
+            sampling: SamplingPolicy::Always,
         },
         _ => Gpt6Caps {
             efforts: GPT6_EFFORTS_SOL,
@@ -3427,6 +3441,26 @@ mod tests {
         let out2 = responses_to_chat(&other);
         assert_eq!(out2["temperature"], 0.3);
         assert_eq!(out2["top_p"], 0.9);
+        // Claude 5.6 两行:非默认采样参数官方不支持(实测 400/502),按 id 剥掉。
+        for model in ["claude-opus-5.6", "claude-sonnet-5.6"] {
+            let b = json!({"model": model, "input": "hi", "temperature": 0.3, "top_p": 0.9});
+            let out3 = responses_to_chat(&b);
+            assert!(out3.get("temperature").is_none(), "{model} temperature 应剥离");
+            assert!(out3.get("top_p").is_none(), "{model} top_p 应剥离");
+        }
+        // gpt-6.3-astra:不带工具也剥(2026-12-23 实测 temperature 400)。
+        let astra = json!({"model": "gpt-6.3-astra", "input": "hi", "temperature": 0.3, "top_p": 0.9});
+        let astra_out = responses_to_chat(&astra);
+        assert!(astra_out.get("temperature").is_none());
+        assert!(astra_out.get("top_p").is_none());
+        // gpt-6.3-astra 带工具 + 请求档位保留,缺省/关闭落 low。
+        let tool = json!([{"type": "function", "name": "dummy", "parameters": {"type": "object"}}]);
+        let astra_tools = json!({"model": "gpt-6.3-astra", "input": "hi", "tools": tool,
+                                 "reasoning": {"effort": "high"}});
+        assert_eq!(responses_to_chat(&astra_tools)["reasoning_effort"], "high");
+        let astra_none = json!({"model": "gpt-6.3-astra", "input": "hi", "tools": tool,
+                                "reasoning": {"effort": "none"}});
+        assert_eq!(responses_to_chat(&astra_none)["reasoning_effort"], "low");
     }
 
     #[test]

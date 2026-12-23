@@ -1184,6 +1184,12 @@ mod tests {
         let ok = anthropic_to_chat(&body, "kimi-k3");
         assert_eq!(ok["temperature"], 0.3);
         assert_eq!(ok["top_p"], 0.9);
+        // Claude 5.6 两行:非默认采样参数官方不支持,同样剥掉。
+        for model in ["claude-opus-5.6", "claude-sonnet-5.6"] {
+            let out2 = anthropic_to_chat(&body, model);
+            assert!(out2.get("temperature").is_none(), "{model} temperature 应剥离");
+            assert!(out2.get("top_p").is_none(), "{model} top_p 应剥离");
+        }
     }
 
     #[tokio::test]
