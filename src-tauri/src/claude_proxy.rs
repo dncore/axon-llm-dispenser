@@ -456,11 +456,15 @@ pub fn anthropic_to_chat(body: &Value, model: &str) -> Value {
         };
         out[key] = m.clone();
     }
-    if let Some(t) = body.get("temperature") {
-        out["temperature"] = t.clone();
-    }
-    if let Some(p) = body.get("top_p") {
-        out["top_p"] = p.clone();
+    // 网关按 id 钉死采样参数的模型(如 kimi-k3.1-pro:temperature 只能 1、top_p 只能 0.95)
+    // 直接省略这两个参数,交给网关默认值,避免客户端的取值换一个 400。
+    if !crate::proxy::sampling_locked_model(model) {
+        if let Some(t) = body.get("temperature") {
+            out["temperature"] = t.clone();
+        }
+        if let Some(p) = body.get("top_p") {
+            out["top_p"] = p.clone();
+        }
     }
     if let Some(stop) = body.get("stop_sequences") {
         out["stop"] = stop.clone();
@@ -1168,6 +1172,18 @@ mod tests {
         let body = json!({"model": "x", "max_tokens": 10, "messages": []});
         assert_eq!(anthropic_to_chat(&body, "gpt-6-luna")["max_completion_tokens"], 10);
         assert_eq!(anthropic_to_chat(&body, "glm-5.3")["max_tokens"], 10);
+    }
+
+    #[test]
+    fn strips_sampling_for_sampling_locked_model() {
+        let body = json!({"model": "x", "max_tokens": 10, "temperature": 0.3, "top_p": 0.9,
+                          "messages": [{"role": "user", "content": "hi"}]});
+        let out = anthropic_to_chat(&body, "kimi-k3.1-pro");
+        assert!(out.get("temperature").is_none());
+        assert!(out.get("top_p").is_none());
+        let ok = anthropic_to_chat(&body, "kimi-k3");
+        assert_eq!(ok["temperature"], 0.3);
+        assert_eq!(ok["top_p"], 0.9);
     }
 
     #[tokio::test]

@@ -632,6 +632,14 @@ fn gpt6_family(model: &str) -> bool {
     should_convert(model, GPT6_LIMITS_PATTERN)
 }
 
+/// 网关按 id 钉死采样参数的模型(2026-11-04 实测、2026-12-23 复测):
+/// `kimi-k3.1-pro` 只接受 `temperature: 1` 与 `top_p: 0.95`,其它值一律 400;
+/// 两个参数都省略时网关走默认值(即允许的值)。转换路径直接剥掉它们,
+/// 免得客户端带上采样参数就换来一个 400。
+pub(crate) fn sampling_locked_model(model: &str) -> bool {
+    model.trim().eq_ignore_ascii_case("kimi-k3.1-pro")
+}
+
 /// 带工具时采样参数的处理策略。
 #[derive(Clone, Copy, PartialEq)]
 enum SamplingPolicy {
@@ -1173,7 +1181,10 @@ pub fn responses_to_chat(body: &Value) -> Value {
     // temperature / top_p:按 id 的策略剥(见 gpt6_caps)——Sol 只在带工具时拒收,
     // luna 一律只认默认值;其余模型照旧透传。
     for k in ["temperature", "top_p", "stream", "parallel_tool_calls", "user"] {
-        if gpt6 && matches!(k, "temperature" | "top_p") && gpt6_caps(model).strips_sampling(has_tools) {
+        if matches!(k, "temperature" | "top_p")
+            && (sampling_locked_model(model)
+                || (gpt6 && gpt6_caps(model).strips_sampling(has_tools)))
+        {
             continue;
         }
         if let Some(v) = body.get(k) {
@@ -3400,6 +3411,22 @@ mod tests {
         // 其它模型不受影响。
         let other = json!({"model": "glm-5.3", "input": "hi", "temperature": 0.3});
         assert_eq!(responses_to_chat(&other)["temperature"], 0.3);
+    }
+
+    #[test]
+    fn kimi_k31_pro_sampling_params_stripped() {
+        // 网关:temperature 只能 1、top_p 只能 0.95,其它值 400;
+        // 两个参数省略时 200(2026-12-23 复测)。转换路径直接剥掉。
+        let body = json!({"model": "kimi-k3.1-pro", "input": "hi",
+                          "temperature": 0.3, "top_p": 0.9});
+        let out = responses_to_chat(&body);
+        assert!(out.get("temperature").is_none());
+        assert!(out.get("top_p").is_none());
+        // 其它模型(含 kimi-k3)照旧透传。
+        let other = json!({"model": "kimi-k3", "input": "hi", "temperature": 0.3, "top_p": 0.9});
+        let out2 = responses_to_chat(&other);
+        assert_eq!(out2["temperature"], 0.3);
+        assert_eq!(out2["top_p"], 0.9);
     }
 
     #[test]
