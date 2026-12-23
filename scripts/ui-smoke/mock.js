@@ -142,6 +142,7 @@
     // 内置 MCP 搜索服务:配置 command 指向该可执行文件,由 --mcp-search 子命令启动
     self_exe_path: () => "/mock/Axon.app/Contents/MacOS/Axon",
     probe_tools_endpoint: (a) => ({ ok: true, status: 200, message: "", sample: `mock ${a.base}` }),
+    probe_images_endpoint: () => ({ ok: true, status: 405, message: "路由存在,生成走 POST", sample: null }),
     fetch_models: () => GATEWAY_MODELS.map((id) => ({ id, ownedBy: "mock" })),
     list_desktop_clients: () => state.desktopClients,
     restart_desktop_clients: () => {

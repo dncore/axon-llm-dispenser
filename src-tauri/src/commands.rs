@@ -495,6 +495,58 @@ fn probe_tools_blocking(base: String, api_key: String) -> Result<serde_json::Val
     }
 }
 
+/// GET {endpoint} 探测网关的 OpenAI 兼容生图端点(只探测路由是否存在,不触发生成)。
+/// 路由存在时 FastAPI 对 GET 返回 405 Method Not Allowed(实际生成走 POST)。
+/// 返回 {ok, status, message, sample}:HTTP 错误码照常返回(不抛错),只有网络层失败才返回 Err。
+#[tauri::command]
+pub async fn probe_images_endpoint(endpoint: String, api_key: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_images_blocking(endpoint, api_key))
+        .await
+        .map_err(|e| format!("请求任务失败: {}", e))?
+}
+
+fn probe_images_blocking(endpoint: String, api_key: String) -> Result<serde_json::Value, String> {
+    let url = endpoint.trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("生图端点不是 http(s) URL: {url}"));
+    }
+    let agent = ureq::AgentBuilder::new()
+        .try_proxy_from_env(false) // 内网平台,不能走系统代理
+        .timeout(Duration::from_secs(20))
+        .build();
+    let resp = agent
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", api_key))
+        .call();
+    match resp {
+        Ok(r) => Ok(serde_json::json!({
+            "ok": true,
+            "status": r.status(),
+            "message": "",
+            "sample": null
+        })),
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            if code == 405 {
+                // GET 不允许 = 路由存在(生成走 POST)
+                return Ok(serde_json::json!({
+                    "ok": true,
+                    "status": code,
+                    "message": "路由存在,生成走 POST",
+                    "sample": null
+                }));
+            }
+            Ok(serde_json::json!({
+                "ok": false,
+                "status": code,
+                "message": gateway_error_message(&text),
+                "sample": null
+            }))
+        }
+        Err(e) => Err(format!("请求 {} 失败: {}", url, e)),
+    }
+}
+
 /// 平台错误体:网关层是 FastAPI 的 {"detail": "..."},搜索服务是 {"error":{"message":"..."}}。
 fn gateway_error_message(body: &str) -> String {
     let parsed = serde_json::from_str::<serde_json::Value>(body).ok();

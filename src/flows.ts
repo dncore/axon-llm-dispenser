@@ -18,8 +18,12 @@ import { resolvedCodexBaseUrlSource } from "./core/appconfig";
 import { inventoryFor, removeProviders, setActiveProviderInTexts, INVENTORY_LABELS, INVENTORY_TOOLS, type AgentInventory, type InventoryTexts } from "./core/provider-inventory";
 import {
   MCP_DEEPSEEK_SERVER,
+  MCP_IMAGE_SERVER,
+  checkImageEntry,
   checkMcpEntry,
   deepseekSpec,
+  imageBaseCandidates,
+  imageSpec,
   patchMcp,
   readMcpEntry,
   removeMcpEntry,
@@ -1475,6 +1479,9 @@ export const JSON_STRICTNESS_LABEL: Record<JsonStrictness, string> = {
 
 export type McpTarget = McpFormat;
 
+/** 并列的两个 MCP 工具:联网搜索(deepseek-search)与文生图(axon-image)。 */
+export type McpKind = "search" | "image";
+
 /** 支持写入 MCP 的客户端(dsh 走 cordis.patch.yml 的 insert 补丁,与模型写入互不影响)。 */
 export const MCP_TARGETS: { tool: McpTarget; label: string }[] = [
   { tool: "codex", label: "Codex" },
@@ -1532,8 +1539,20 @@ function mcpExePath(): Promise<string> {
   return selfExePathCache;
 }
 
-async function mcpWant(cfg: bridge.AppConfig, toolsBase: string): Promise<McpServerSpec> {
-  return deepseekSpec({ apiKey: cfg.apiKey, toolsBase, name: MCP_DEEPSEEK_SERVER, exePath: await mcpExePath() });
+function mcpServerName(kind: McpKind): string {
+  return kind === "search" ? MCP_DEEPSEEK_SERVER : MCP_IMAGE_SERVER;
+}
+
+function mcpBases(kind: McpKind, baseUrl: string): string[] {
+  return kind === "search" ? toolBaseCandidates(baseUrl) : imageBaseCandidates(baseUrl);
+}
+
+async function mcpWant(cfg: bridge.AppConfig, base: string, kind: McpKind = "search"): Promise<McpServerSpec> {
+  const exePath = await mcpExePath();
+  if (kind === "image") {
+    return imageSpec({ apiKey: cfg.apiKey, imagesBase: base, name: MCP_IMAGE_SERVER, exePath });
+  }
+  return deepseekSpec({ apiKey: cfg.apiKey, toolsBase: base, name: MCP_DEEPSEEK_SERVER, exePath });
 }
 
 /** 探测网关的 /tools 端点:按候选顺序试,404 继续下一个,401/402/429 视为「端点存在」。 */
@@ -1568,12 +1587,43 @@ export async function probeMcpGateway(
   };
 }
 
-/** 读取某 Agent 的 MCP 接入状态(不探测网络,只比对文件)。 */
-export async function detectMcp(tool: McpTarget, cfg: bridge.AppConfig): Promise<McpEntryCheck> {
-  const bases = toolBaseCandidates(cfg.baseUrl);
-  const want = await mcpWant(cfg, bases[0] ?? "");
+/** 探测网关的生图端点(GET {base}/images/generations;路由存在时 FastAPI 返回 405)。 */
+export async function probeImageGateway(
+  cfg: bridge.AppConfig,
+): Promise<{ base: string; ok: boolean; note: string }> {
+  const candidates = imageBaseCandidates(cfg.baseUrl);
+  if (candidates.length === 0) throw new Error("当前连接没有 Base URL,无法推导生图端点");
+  if (!cfg.apiKey) throw new Error("当前连接缺少 API Key");
+  const tried: string[] = [];
+  let lastError = "";
+  for (const base of candidates) {
+    tried.push(base);
+    let r: bridge.ToolsProbe;
+    try {
+      r = await bridge.probeImagesEndpoint(`${base}/images/generations`, cfg.apiKey);
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+      continue;
+    }
+    if (r.ok) return { base, ok: true, note: `端点可用${r.message ? `(${r.message})` : ""}` };
+    if (r.status !== 404) {
+      return { base, ok: false, note: `HTTP ${r.status}${r.message ? `: ${r.message}` : ""}` };
+    }
+  }
+  return {
+    base: candidates[0],
+    ok: false,
+    note: lastError ? `探测失败: ${lastError}(已试 ${tried.join("、")})` : `所有候选端点都返回 404(已试 ${tried.join("、")})`,
+  };
+}
+
+/** 读取某 Agent 的 MCP 接入状态(不探测网络,只比对文件)。kind 区分联网搜索 / 文生图。 */
+export async function detectMcp(tool: McpTarget, cfg: bridge.AppConfig, kind: McpKind = "search"): Promise<McpEntryCheck> {
+  const bases = mcpBases(kind, cfg.baseUrl);
+  const want = await mcpWant(cfg, bases[0] ?? "", kind);
   const text = await bridge.readFileOrEmpty(await mcpFilePath(tool));
-  const check = checkMcpEntry(readMcpEntry(text, MCP_DEEPSEEK_SERVER, tool), want, bases);
+  const entry = readMcpEntry(text, mcpServerName(kind), tool);
+  const check = kind === "search" ? checkMcpEntry(entry, want, bases) : checkImageEntry(entry, want, bases);
   // ~/.claude.json 是 Claude Code 的状态文件,它只认严格 JSON:容错解析读得到 ≠ Claude 读得到
   if (tool === "claude") {
     const st = jsonStrictness(text);
@@ -1589,25 +1639,34 @@ export async function detectMcp(tool: McpTarget, cfg: bridge.AppConfig): Promise
 }
 
 /** 写入单个 Agent。base 由调用方统一探测后传入,避免批量写入时重复探测。 */
-export async function configureMcp(tool: McpTarget, cfg: bridge.AppConfig, base: string): Promise<FlowResult> {
+export async function configureMcp(
+  tool: McpTarget,
+  cfg: bridge.AppConfig,
+  base: string,
+  kind: McpKind = "search",
+): Promise<FlowResult> {
   const label = MCP_TARGETS.find((t) => t.tool === tool)?.label ?? tool;
   if (!cfg.baseUrl || !cfg.apiKey) throw new Error("先完成网关连接(Base URL + API Key),MCP 凭据沿用当前连接");
   const path = await mcpFilePath(tool);
   const original = await bridge.readFileOrEmpty(path);
-  const spec = await mcpWant(cfg, base);
+  const spec = await mcpWant(cfg, base, kind);
   // 文件里写的可能是候选里的另一条(如 /v1/tools 别名):命中任一候选就算一致,避免每次重写
-  const bases = toolBaseCandidates(cfg.baseUrl);
-  const now = checkMcpEntry(readMcpEntry(original, MCP_DEEPSEEK_SERVER, tool), spec, bases.includes(base) ? bases : [base, ...bases]);
-  if (now.state === "ok") return { changes: [], lines: [`${label}: 已是最新,未写入(${path})`] };
+  const bases = mcpBases(kind, cfg.baseUrl);
+  const entry = readMcpEntry(original, mcpServerName(kind), tool);
+  const checkBases = bases.includes(base) ? bases : [base, ...bases];
+  const now = kind === "search" ? checkMcpEntry(entry, spec, checkBases) : checkImageEntry(entry, spec, checkBases);
+  const tag = kind === "image" ? "[文生图] " : "";
+  if (now.state === "ok") return { changes: [], lines: [`${tag}${label}: 已是最新,未写入(${path})`] };
 
-  const patched = patchMcp(original, spec, tool);
+  // 生图请求耗时可达几十秒:codex 的 MCP 默认工具超时 60s 会被截断,显式放宽到 300s。
+  const patched = patchMcp(original, spec, tool, kind === "image" ? { toolTimeoutSec: 300 } : undefined);
   const written = await bridge.writeWithBackup(path, patched.text);
   return {
     changes: patched.changes,
     lines: [
-      `${label}: ${path}`,
+      `${tag}${label}: ${path}`,
       `  ${patched.changes.join(", ") || "无变化"}`,
-      `  ${spec.command} ${spec.args.join(" ")} · 端点 ${spec.env.DEEPSEEK_FETCH_API_BASE_URL} · 复用当前连接 Key`,
+      `  ${spec.command} ${spec.args.join(" ")} · 端点 ${base} · 复用当前连接 Key`,
       // Claude Code 把 MCP 存在状态文件 ~/.claude.json:运行中的实例退出时会回写内存副本
       ...(tool === "claude" ? ["  提示:Claude Code 正在运行的话,退出时可能覆盖该文件;写完请重启该会话"] : []),
       ...(backupLine(written) ? [backupLine(written)!] : []),
@@ -1619,51 +1678,56 @@ export async function configureMcp(tool: McpTarget, cfg: bridge.AppConfig, base:
 export async function configureMcpAll(
   cfg: bridge.AppConfig,
   onlyConfigured = true,
+  kind: McpKind = "search",
 ): Promise<FlowResult & { base: string; probeOk: boolean; probeNote: string }> {
-  const probe = await probeMcpGateway(cfg);
+  const probe = kind === "search" ? await probeMcpGateway(cfg) : await probeImageGateway(cfg);
   const changes: string[] = [];
-  const lines: string[] = [`工具端点: ${probe.base} —— ${probe.note}`];
-  if (!probe.ok) lines.push("  ⚠ 端点探测未通过:仍按该地址写入,请到 Agent 里确认 web_search 是否可用");
+  const endpointName = kind === "search" ? "工具端点" : "生图端点";
+  const toolName = kind === "search" ? "web_search" : "generate_image";
+  const tag = kind === "image" ? "[文生图] " : "";
+  const lines: string[] = [`${endpointName}: ${probe.base} —— ${probe.note}`];
+  if (!probe.ok) lines.push(`  ⚠ 端点探测未通过:仍按该地址写入,请到 Agent 里确认 ${toolName} 是否可用`);
   for (const { tool, label } of MCP_TARGETS) {
     if (onlyConfigured) {
       const st = await detectAgentConfig(tool, cfg).catch(() => null);
       if (!st || st.state === "missing") {
-        lines.push(`${label}: 跳过(模型配置未接入本 app)`);
+        lines.push(`${tag}${label}: 跳过(模型配置未接入本 app)`);
         continue;
       }
     }
     try {
-      const r = await configureMcp(tool, cfg, probe.base);
+      const r = await configureMcp(tool, cfg, probe.base, kind);
       changes.push(...r.changes);
       lines.push(...r.lines);
     } catch (e) {
-      lines.push(`${label}: 失败 —— ${e instanceof Error ? e.message : String(e)}`);
+      lines.push(`${tag}${label}: 失败 —— ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return { changes, lines, base: probe.base, probeOk: probe.ok, probeNote: probe.note };
 }
 
 /** 从单个 Agent 移除本工具写入的 MCP 条目(非本工具写入的同名条目同样会被识别,按名字删除)。 */
-export async function removeMcp(tool: McpTarget): Promise<FlowResult> {
+export async function removeMcp(tool: McpTarget, kind: McpKind = "search"): Promise<FlowResult> {
   const path = await mcpFilePath(tool);
   const original = await bridge.readFileOrEmpty(path);
-  if (!original.trim()) return { changes: [], lines: [`${tool}: 文件不存在,无需移除`] };
-  const removed = removeMcpEntry(original, MCP_DEEPSEEK_SERVER, tool);
-  if (removed.text === original) return { changes: [], lines: [`${tool}: 未写入过,跳过`] };
+  const tag = kind === "image" ? "[文生图] " : "";
+  if (!original.trim()) return { changes: [], lines: [`${tag}${tool}: 文件不存在,无需移除`] };
+  const removed = removeMcpEntry(original, mcpServerName(kind), tool);
+  if (removed.text === original) return { changes: [], lines: [`${tag}${tool}: 未写入过,跳过`] };
   const written = await bridge.writeWithBackup(path, removed.text);
   const label = MCP_TARGETS.find((t) => t.tool === tool)?.label ?? tool;
   return {
     changes: removed.changes,
-    lines: [`${label}: ${removed.changes.join(", ")}(保留其它 MCP server)`, ...(backupLine(written) ? [backupLine(written)!] : [])],
+    lines: [`${tag}${label}: ${removed.changes.join(", ")}(保留其它 MCP server)`, ...(backupLine(written) ? [backupLine(written)!] : [])],
   };
 }
 
-export async function removeMcpAll(): Promise<FlowResult> {
+export async function removeMcpAll(kind: McpKind = "search"): Promise<FlowResult> {
   const changes: string[] = [];
   const lines: string[] = [];
   for (const { tool } of MCP_TARGETS) {
     try {
-      const r = await removeMcp(tool);
+      const r = await removeMcp(tool, kind);
       changes.push(...r.changes);
       lines.push(...r.lines);
     } catch (e) {

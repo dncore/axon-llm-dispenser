@@ -1459,6 +1459,8 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 /* 紧凑标题:这张卡只在右列占一条,高度要让给工具列表 */
 #mcp-card h2 { margin: 0 0 2px; min-height: 22px; }
 .mcp-row { display: flex; flex-direction: column; gap: 4px; }
+/* 两行工具(联网搜索 / 文生图)之间用虚线隔开,卡片保持紧凑 */
+.mcp-row + .mcp-row { margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--border-soft); }
 .mcp-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mcp-actions { display: flex; align-items: center; gap: 4px; }
 .mcp-desc {

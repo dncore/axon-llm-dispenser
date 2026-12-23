@@ -28,6 +28,8 @@ reqwest = { version = "0.12", features = ["stream", "json"] }
 futures-util = "0.3"
 bytes = "1"
 async-stream = "0.3"
+base64 = "0.22"
+chrono = "0.4"
 
 [dev-dependencies]
 # 仅测试用:test-util 提供 tokio 的 paused time(start_paused),用于断言

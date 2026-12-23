@@ -127,6 +127,11 @@ export function probeToolsEndpoint(base: string, apiKey: string): Promise<ToolsP
   return invoke<ToolsProbe>("probe_tools_endpoint", { base, apiKey });
 }
 
+/** GET {endpoint} 探测网关的 OpenAI 兼容生图端点(只探路由是否存在,不触发生成)。 */
+export function probeImagesEndpoint(endpoint: string, apiKey: string): Promise<ToolsProbe> {
+  return invoke<ToolsProbe>("probe_images_endpoint", { endpoint, apiKey });
+}
+
 /** 订阅升级/安装日志流;返回取消订阅函数(浏览器环境无事件时为空实现)。 */
 export async function onAgentUpdateLog(cb: (line: string) => void): Promise<() => void> {
   try {

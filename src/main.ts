@@ -10,7 +10,7 @@ import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
 import { maskToken, parseJsonc } from "./core/util";
-import { MCP_DEEPSEEK_SERVER } from "./core/mcp";
+import { MCP_DEEPSEEK_SERVER, MCP_IMAGE_SERVER } from "./core/mcp";
 import { BRAND } from "./core/brand";
 import { humanizeBlock } from "./core/log-text";
 import { parse as parseToml } from "smol-toml";
@@ -460,36 +460,102 @@ function helpTipIcon(): El {
 }
 
 // ---------------------------------------------------------------------------
-// MCP 工具:把算力平台的网页搜索/抓取作为 web_search / web_fetch 接回各 Agent
+// MCP 工具:联网搜索(web_search / web_fetch)与文生图(generate_image)并列,
+// 都内置于 Axon 可执行文件,写进各 Agent 的 MCP 配置
 // ---------------------------------------------------------------------------
 
-/** 最近一次自动检测时间(切到本模块时触发,15s 节流)。 */
-let mcpChips: { tool: flows.McpTarget; label: string; btn: El }[] = [];
-let mcpCheckedAt = 0;
-/** 端点探测缓存(60s):连续写多个 Agent 时不必每次重新探测。 */
-let mcpBaseCache: { base: string; at: number } | null = null;
+type McpKind = flows.McpKind;
+
+type McpChipRef = { tool: flows.McpTarget; label: string; btn: El };
+type McpRowState = {
+  chips: McpChipRef[];
+  /** 最近一次自动检测时间(切到本模块时触发,15s 节流)。 */
+  checkedAt: number;
+  /** 端点探测缓存(60s):连续写多个 Agent 时不必每次重新探测。 */
+  baseCache: { base: string; at: number } | null;
+};
+
+const MCP_ROWS: Record<McpKind, McpRowState> = {
+  search: { chips: [], checkedAt: 0, baseCache: null },
+  image: { chips: [], checkedAt: 0, baseCache: null },
+};
+
+/** 每一行在 DOM 里的元素 id(搜索沿用旧的 mcp-* id;生图用 mcp-image-* 段)。 */
+function mcpDom(kind: McpKind): { row: string; agents: string; chipPrefix: string; writeBtn: string; removeBtn: string } {
+  return kind === "search"
+    ? { row: "mcp-server", agents: "mcp-agents", chipPrefix: "mcp-chip", writeBtn: "btn-mcp-write", removeBtn: "btn-mcp-remove" }
+    : { row: "mcp-image-server", agents: "mcp-image-agents", chipPrefix: "mcp-image-chip", writeBtn: "btn-mcp-image-write", removeBtn: "btn-mcp-image-remove" };
+}
 
 function mcpHelpContent(): El {
   const row = (iconName: string, desc: string): El =>
     h("div", { class: "tip-row" }, [icon(iconName), h("span", {}, [desc])]);
   return h("div", {}, [
     h("div", { class: "tip-note" }, [
-      "用途:把算力平台的「网页搜索 / 网页抓取」包成 MCP 工具 web_search / web_fetch,任何 MCP 客户端都能调用(协议与 DeepSeek 官方 Tools API 一致)。",
+      "两个并列的内置 MCP 工具:联网搜索把算力平台的「网页搜索 / 网页抓取」包成 web_search / web_fetch(协议与 DeepSeek 官方 Tools API 一致);文生图把 OpenAI 兼容的 /images/generations 包成 generate_image,给自定义 provider 接上生图能力。",
     ]),
     h("div", { class: "tip-note" }, [
-      "为什么需要它:走本网关的 Agent(尤其 Claude Code)用不了 Anthropic 服务端的 WebSearch(网关会 422),也没有内置搜索;这个 MCP 直接调平台的 /api/v1/tools/search 与 /tools/fetch,把联网能力接回来。调用工具接口不占用模型月度额度。",
+      "为什么需要搜索:走本网关的 Agent(尤其 Claude Code)用不了 Anthropic 服务端的 WebSearch(网关会 422),也没有内置搜索;这个 MCP 直接调平台的 /api/v1/tools/search 与 /tools/fetch,把联网能力接回来。调用工具接口不占用模型月度额度。",
     ]),
     h("div", { class: "tip-note" }, [
       "搜索支持 site: / lang: / after: / before: / \"精确短语\" / -排除 等语法;抓取只支持公网可访问的 HTML 页面(内网地址、JSON 接口、需登录页面会 404)。",
     ]),
-    row("package", "运行:搜索服务内置于 Axon 可执行文件(--mcp-search 子命令),不依赖 Node.js / npm;写入的 MCP 配置 command 指向 app 自身,启动即用。移动 app 位置后需重新点「写入」"),
-    row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} 这一条,其它 MCP server 原样保留;端点与 Key 复用当前连接,切换连接后需要重新写入`),
+    h("div", { class: "tip-note" }, [
+      "文生图:默认模型 openai/gpt-image-2;size 支持 auto / 1024x1024 / 1536x1024 / 1024x1536 / 2048x2048 / 2048x1152 / 3840x2160 / 2160x3840 或自定义,quality 支持 auto / low / medium / high;图片保存到本机(默认 ~/Pictures/axon-images,可在调用时指定保存路径)。",
+    ]),
+    row("package", "运行:两个服务都内置于 Axon 可执行文件(--mcp-search / --mcp-image 子命令),不依赖 Node.js / npm;写入的 MCP 配置 command 指向 app 自身,启动即用。移动 app 位置后需重新点「写入」"),
+    row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} / ${MCP_IMAGE_SERVER} 各自的这一条,其它 MCP server 原样保留;两组互不影响;端点与 Key 复用当前连接,切换连接后需要重新写入`),
     row("config", "支持写入:Codex / Claude Code / Pi / omp / OpenCode / Grok / Hermes / dsh / WorkBuddy / CodeBuddy(dsh 在 cordis.patch.yml 里 insert 官方 dsh-mcp-client 实例,不动模型配置)"),
     h("div", { class: "tip-note" }, [
       BRAND.mcpDocUrl
-        ? "详见《网页搜索 / 网页抓取 API 使用说明》(卡片右上角「接口文档」可直接打开)。"
-        : "协议与 DeepSeek 官方 Tools API 一致,可参考官方文档。",
+        ? "搜索接口文档可用卡片右上角「接口文档」打开。"
+        : "搜索协议与 DeepSeek 官方 Tools API 一致;生图为 OpenAI Images 兼容接口。",
     ]),
+  ]);
+}
+
+/** 一行 MCP 工具(标题 + 写入/移除 + 描述 + 各 Agent 状态芯片)。 */
+function mcpRowEl(kind: McpKind): El {
+  const dom = mcpDom(kind);
+  const isImage = kind === "image";
+  return h("div", { class: "mcp-row", id: dom.row }, [
+    h("div", { class: "mcp-main" }, [
+      h("div", { class: "tool-left" }, [
+        h("span", { class: "tool-name" }, [isImage ? "文生图" : "DeepSeek 联网搜索"]),
+      ]),
+      h("div", { class: "mcp-actions" }, [
+        h(
+          "button",
+          {
+            class: "btn btn-tool primary",
+            id: dom.writeBtn,
+            type: "button",
+            title: isImage
+              ? "写入已接入本 app 的 Agent 的 MCP 配置(只改 axon-image 这一条 server)"
+              : "写入已接入本 app 的 Agent 的 MCP 配置(只改这一条 server)",
+          },
+          ["写入"],
+        ),
+        h(
+          "button",
+          {
+            class: "btn btn-tool",
+            id: dom.removeBtn,
+            type: "button",
+            title: isImage
+              ? "从各 Agent 的 MCP 配置里移除 axon-image 这一条(保留其它 MCP server)"
+              : "从各 Agent 的 MCP 配置里移除该条目(保留其它 MCP server)",
+          },
+          ["移除"],
+        ),
+      ]),
+    ]),
+    h("div", { class: "mcp-desc" }, [
+      isImage
+        ? "内置生图服务 · generate_image · 端点与 Key 复用当前连接"
+        : "内置搜索服务 · web_search + web_fetch · 端点与 Key 复用当前连接",
+    ]),
+    h("div", { class: "mcp-agents", id: dom.agents }, []),
   ]);
 }
 
@@ -505,26 +571,12 @@ function mcpCard(): El {
       h("span", {}, ["MCP 工具"]),
       h("div", { class: "tools-title-right" }, [
         ...(BRAND.mcpDocUrl
-          ? [h("button", { class: "btn-link", id: "btn-mcp-doc", type: "button", title: "打开《网页搜索 / 网页抓取 API 使用说明》" }, ["接口文档"])]
+          ? [h("button", { class: "btn-link", id: "btn-mcp-doc", type: "button", title: "打开接口文档" }, ["接口文档"])]
           : []),
         tip,
       ]),
     ]),
-    h("div", { class: "card-body mcp-body" }, [
-      h("div", { class: "mcp-row", id: "mcp-server" }, [
-        h("div", { class: "mcp-main" }, [
-          h("div", { class: "tool-left" }, [
-            h("span", { class: "tool-name" }, ["DeepSeek 联网搜索"]),
-          ]),
-          h("div", { class: "mcp-actions" }, [
-            h("button", { class: "btn btn-tool primary", id: "btn-mcp-write", type: "button", title: "写入已接入本 app 的 Agent 的 MCP 配置(只改这一条 server)" }, ["写入"]),
-            h("button", { class: "btn btn-tool", id: "btn-mcp-remove", type: "button", title: "从各 Agent 的 MCP 配置里移除该条目(保留其它 MCP server)" }, ["移除"]),
-          ]),
-        ]),
-        h("div", { class: "mcp-desc" }, ["内置搜索服务 · web_search + web_fetch · 端点与 Key 复用当前连接"]),
-        h("div", { class: "mcp-agents", id: "mcp-agents" }, []),
-      ]),
-    ]),
+    h("div", { class: "card-body mcp-body" }, [mcpRowEl("search"), mcpRowEl("image")]),
     h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
 }
@@ -534,40 +586,43 @@ function mcpChipTitle(c: { label: string }, state: string, detail: string, base:
   return `${c.label}:${word}${base ? ` · ${base}` : ""}${detail ? `\n${detail}` : ""}\n点击写入该 Agent`;
 }
 
-function setMcpChip(c: { tool: flows.McpTarget; label: string; btn: El }, state: string, detail: string, base: string | null = null): void {
+function setMcpChip(c: McpChipRef, state: string, detail: string, base: string | null = null): void {
   c.btn.classList.remove("ok", "stale", "missing", "checking");
   c.btn.classList.add(state);
   c.btn.title = mcpChipTitle(c, state, detail, base);
 }
 
-function renderMcpChips(): void {
-  const host = document.getElementById("mcp-agents");
-  if (!host || mcpChips.length > 0) return;
+function renderMcpChips(kind: McpKind): void {
+  const st = MCP_ROWS[kind];
+  const dom = mcpDom(kind);
+  const host = document.getElementById(dom.agents);
+  if (!host || st.chips.length > 0) return;
   for (const { tool, label } of flows.MCP_TARGETS) {
-    const btn = h("button", { class: "mcp-chip missing", type: "button", id: `mcp-chip-${tool}`, title: `${label}:检测中…` }, [label]);
+    const btn = h("button", { class: "mcp-chip missing", type: "button", id: `${dom.chipPrefix}-${tool}`, title: `${label}:检测中…` }, [label]);
     btn.addEventListener("click", () =>
       void run(`MCP 写入 ${label}`, async () => {
-        await writeMcpOne(tool);
+        await writeMcpOne(kind, tool);
       }),
     );
     host.append(btn);
-    mcpChips.push({ tool, label, btn });
+    st.chips.push({ tool, label, btn });
   }
 }
 
 /** 各 Agent 的 MCP 接入状态(只读文件,不探测网络)。 */
-async function detectMcpAll(): Promise<void> {
-  renderMcpChips();
+async function detectMcpAll(kind: McpKind): Promise<void> {
+  const st = MCP_ROWS[kind];
+  renderMcpChips(kind);
   readFields();
   if (!config.baseUrl || !config.apiKey) {
-    for (const c of mcpChips) setMcpChip(c, "missing", "先完成网关连接(Base URL + API Key)");
+    for (const c of st.chips) setMcpChip(c, "missing", "先完成网关连接(Base URL + API Key)");
     return;
   }
   await Promise.all(
-    mcpChips.map(async (c) => {
+    st.chips.map(async (c) => {
       setMcpChip(c, "checking", "检测中…");
       try {
-        const r = await flows.detectMcp(c.tool, config);
+        const r = await flows.detectMcp(c.tool, config, kind);
         setMcpChip(c, r.state, r.detail, r.base);
       } catch (e) {
         setMcpChip(c, "missing", `检测失败: ${e instanceof Error ? e.message : String(e)}`);
@@ -577,56 +632,59 @@ async function detectMcpAll(): Promise<void> {
 }
 
 /** 写前统一探测端点(结果缓存 60s)。 */
-async function mcpResolvedBase(): Promise<string> {
-  if (mcpBaseCache && Date.now() - mcpBaseCache.at < 60_000) return mcpBaseCache.base;
-  const p = await flows.probeMcpGateway(config);
-  mcpBaseCache = { base: p.base, at: Date.now() };
-  log([`工具端点: ${p.base} —— ${p.note}`], p.ok ? "info" : "error");
+async function mcpResolvedBase(kind: McpKind): Promise<string> {
+  const st = MCP_ROWS[kind];
+  if (st.baseCache && Date.now() - st.baseCache.at < 60_000) return st.baseCache.base;
+  const p = kind === "search" ? await flows.probeMcpGateway(config) : await flows.probeImageGateway(config);
+  st.baseCache = { base: p.base, at: Date.now() };
+  log([`${kind === "image" ? "生图端点" : "工具端点"}: ${p.base} —— ${p.note}`], p.ok ? "info" : "error");
   return p.base;
 }
 
-async function writeMcpOne(tool: flows.McpTarget): Promise<void> {
+async function writeMcpOne(kind: McpKind, tool: flows.McpTarget): Promise<void> {
   readFields();
   if (!config.baseUrl || !config.apiKey) {
     notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
     return;
   }
-  const base = await mcpResolvedBase();
-  const r = await flows.configureMcp(tool, config, base);
+  const base = await mcpResolvedBase(kind);
+  const r = await flows.configureMcp(tool, config, base, kind);
   log(r.lines);
-  await detectMcpAll();
+  await detectMcpAll(kind);
 }
 
-async function writeMcpAll(): Promise<void> {
+async function writeMcpAll(kind: McpKind): Promise<void> {
   readFields();
   if (!config.baseUrl || !config.apiKey) {
     notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
     return;
   }
+  const what = kind === "image" ? "文生图(generate_image,server 名 axon-image)" : "DeepSeek 联网搜索(server 名 deepseek-search)";
   const ok = await confirmDialogAsync(
-    "将把 DeepSeek 联网搜索(MCP)写入已接入本 app 的 Agent 的 MCP 配置:只新增/更新 deepseek-search 这一条,其它 MCP server 原样保留;确认?",
+    `将把 ${what} 写入已接入本 app 的 Agent 的 MCP 配置:只新增/更新这一条,其它 MCP server 原样保留;确认?`,
     "写入",
     "取消",
   );
   if (!ok) return;
   await run("MCP 写入", async () => {
-    const r = await flows.configureMcpAll(config, true);
+    const r = await flows.configureMcpAll(config, true, kind);
     log(r.lines);
-    mcpBaseCache = { base: r.base, at: Date.now() };
-    notify(`MCP 配置已更新(${r.changes.length} 处变更)`, r.probeOk ? "info" : "error");
-    await detectMcpAll();
+    MCP_ROWS[kind].baseCache = { base: r.base, at: Date.now() };
+    notify(`${kind === "image" ? "生图" : "MCP"} 配置已更新(${r.changes.length} 处变更)`, r.probeOk ? "info" : "error");
+    await detectMcpAll(kind);
   });
 }
 
-function removeMcpAllAction(): void {
+function removeMcpAllAction(kind: McpKind): void {
+  const name = kind === "image" ? "axon-image" : "deepseek-search";
   confirmDialog(
-    "将从各 Agent 的 MCP 配置里移除 deepseek-search 这一条(其它 MCP server 与文件其它内容保留;外部改动过才备份),确认?",
+    `将从各 Agent 的 MCP 配置里移除 ${name} 这一条(其它 MCP server 与文件其它内容保留;外部改动过才备份),确认?`,
     () =>
-      void run("MCP 移除", async () => {
-        const r = await flows.removeMcpAll();
+      void run(kind === "image" ? "生图 MCP 移除" : "MCP 移除", async () => {
+        const r = await flows.removeMcpAll(kind);
         log(r.lines);
-        notify(`MCP 条目已移除(${r.changes.length} 处变更)`, "info");
-        await detectMcpAll();
+        notify(`${kind === "image" ? "生图" : "MCP"} 条目已移除(${r.changes.length} 处变更)`, "info");
+        await detectMcpAll(kind);
       }),
     "移除",
     "取消",
@@ -634,11 +692,14 @@ function removeMcpAllAction(): void {
   );
 }
 
-/** 进入 MCP 模块时自动检测(15s 节流):各 Agent 写入状态。 */
+/** 进入 MCP 模块时自动检测(15s 节流):两组工具的写入状态。 */
 function initMcpCard(): void {
-  renderMcpChips();
-  document.getElementById("btn-mcp-write")?.addEventListener("click", () => void writeMcpAll());
-  document.getElementById("btn-mcp-remove")?.addEventListener("click", removeMcpAllAction);
+  renderMcpChips("search");
+  renderMcpChips("image");
+  document.getElementById("btn-mcp-write")?.addEventListener("click", () => void writeMcpAll("search"));
+  document.getElementById("btn-mcp-remove")?.addEventListener("click", () => removeMcpAllAction("search"));
+  document.getElementById("btn-mcp-image-write")?.addEventListener("click", () => void writeMcpAll("image"));
+  document.getElementById("btn-mcp-image-remove")?.addEventListener("click", () => removeMcpAllAction("image"));
   if (BRAND.mcpDocUrl) {
     document.getElementById("btn-mcp-doc")?.addEventListener("click", () => void bridge.openUrl(BRAND.mcpDocUrl).catch(() => {}));
   }
@@ -648,9 +709,12 @@ function initMcpCard(): void {
   const io = new IntersectionObserver(
     (entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
-      if (Date.now() - mcpCheckedAt < 15_000) return;
-      mcpCheckedAt = Date.now();
-      void detectMcpAll();
+      for (const kind of ["search", "image"] as const) {
+        const st = MCP_ROWS[kind];
+        if (Date.now() - st.checkedAt < 15_000) continue;
+        st.checkedAt = Date.now();
+        void detectMcpAll(kind);
+      }
     },
     { threshold: 0.2 },
   );
@@ -1847,7 +1911,7 @@ async function detectAgentConfigOne(tool: string): Promise<void> {
 async function detectAgentConfigs(): Promise<void> {
   for (const tool of [...Object.keys(AGENT_CLIS), ...DESKTOP_TOOLS]) void detectAgentConfigOne(tool);
   void pushDebugAgents();
-  void detectMcpAll(); // 切换连接后 MCP 条目同样会过期,跟着刷新
+  for (const kind of ["search", "image"] as const) void detectMcpAll(kind); // 切换连接后两条 MCP 条目同样会过期,跟着刷新
 }
 
 /** 可在弹窗里“设为当前”的工具(有明确 active 选择器)。 */
@@ -4456,8 +4520,10 @@ async function boot(): Promise<void> {
   // 启动后异步检测各 agent 的配置一致性(方形徽标)
   void detectAgentConfigs();
   // 连接就绪后补一次 MCP 状态(首次 init 时 config 还没加载完)
-  mcpCheckedAt = Date.now();
-  void detectMcpAll();
+  for (const kind of ["search", "image"] as const) {
+    MCP_ROWS[kind].checkedAt = Date.now();
+    void detectMcpAll(kind);
+  }
   syncOnboarding();
 }
 

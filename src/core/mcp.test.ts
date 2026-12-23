@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  MCP_IMAGE_FLAG,
+  MCP_IMAGE_SERVER,
   MCP_SEARCH_FLAG,
+  checkImageEntry,
   checkMcpEntry,
   deepseekSpec,
+  imageBaseCandidates,
+  imageSpec,
   patchMcp,
   readMcpEntry,
   removeMcpEntry,
@@ -286,5 +291,132 @@ describe("checkMcpEntry", () => {
     const r = checkMcpEntry(readMcpEntry(old, "deepseek-search", "hermes"), want, bases);
     expect(r.state).toBe("stale");
     expect(r.detail).toContain("npx");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 文生图 MCP(axon-image):与 deepseek-search 并列的第二条 server
+// ---------------------------------------------------------------------------
+
+const image = (over: Partial<{ apiKey: string; imagesBase: string; exePath: string }> = {}): McpServerSpec =>
+  imageSpec({
+    apiKey: over.apiKey ?? "user_test",
+    imagesBase: over.imagesBase ?? BASE,
+    exePath: over.exePath ?? EXE,
+  });
+
+describe("imageBaseCandidates", () => {
+  it("baseUrl 原样优先,再退到 origin 的 /api/v1 与 /v1", () => {
+    expect(imageBaseCandidates("http://gw.example:11636/api/v1")).toEqual([
+      "http://gw.example:11636/api/v1",
+      "http://gw.example:11636/v1",
+    ]);
+    expect(imageBaseCandidates("http://h:1")).toEqual(["http://h:1", "http://h:1/api/v1", "http://h:1/v1"]);
+    expect(imageBaseCandidates("gw/v1")).toEqual(["gw/v1"]);
+    expect(imageBaseCandidates("")).toEqual([]);
+  });
+});
+
+describe("imageSpec", () => {
+  it("command 指向 app 自身 + --mcp-image + 两个 env", () => {
+    const s = image();
+    expect(s.name).toBe(MCP_IMAGE_SERVER);
+    expect(s.command).toBe(EXE);
+    expect(s.args).toEqual([MCP_IMAGE_FLAG]);
+    expect(s.env).toEqual({
+      AXON_IMAGE_API_KEY: "user_test",
+      AXON_IMAGE_API_BASE_URL: BASE,
+    });
+  });
+
+  it("缺少可执行文件路径时报错", () => {
+    expect(() => imageSpec({ apiKey: "k", imagesBase: BASE, exePath: "  " })).toThrow(/可执行文件路径/);
+  });
+});
+
+describe.each(ROUND)("生图写入器 %s", (format) => {
+  it("空文件写入 → 读回一致 → 再写一次文本不变(幂等)", () => {
+    const first = patchMcp("", image(), format);
+    const back = readMcpEntry(first.text, MCP_IMAGE_SERVER, format);
+    expect(back).not.toBeNull();
+    expect(back!.command).toBe(EXE);
+    expect(back!.args).toEqual([MCP_IMAGE_FLAG]);
+    expect(back!.env.AXON_IMAGE_API_KEY).toBe("user_test");
+    expect(back!.env.AXON_IMAGE_API_BASE_URL).toBe(BASE);
+
+    const second = patchMcp(first.text, image(), format);
+    expect(second.text).toBe(first.text);
+  });
+
+  it("改 key 后原地更新,读回反映新值", () => {
+    const first = patchMcp("", image(), format);
+    const second = patchMcp(first.text, image({ apiKey: "user_new" }), format);
+    expect(second.text).not.toBe(first.text);
+    expect(readMcpEntry(second.text, MCP_IMAGE_SERVER, format)!.env.AXON_IMAGE_API_KEY).toBe("user_new");
+  });
+
+  it("与搜索条目共存:写入生图不破坏 deepseek-search,移除生图只剩搜索", () => {
+    const withSearch = patchMcp("", spec(), format).text;
+    const both = patchMcp(withSearch, image(), format).text;
+    expect(readMcpEntry(both, "deepseek-search", format)).not.toBeNull();
+    expect(readMcpEntry(both, MCP_IMAGE_SERVER, format)).not.toBeNull();
+    const removed = removeMcpEntry(both, MCP_IMAGE_SERVER, format);
+    expect(readMcpEntry(removed.text, MCP_IMAGE_SERVER, format)).toBeNull();
+    expect(readMcpEntry(removed.text, "deepseek-search", format)).not.toBeNull();
+  });
+});
+
+describe("生图 TOML 细节", () => {
+  it("codex/grok 写入 tool_timeout_sec(生成耗时几十秒)", () => {
+    for (const fmt of ["codex", "grok"] as const) {
+      const out = patchMcp("", image(), fmt, { toolTimeoutSec: 300 }).text;
+      expect(out).toContain("tool_timeout_sec = 300");
+      expect(out).toContain("startup_timeout_sec = 120");
+      const back = readMcpEntry(out, MCP_IMAGE_SERVER, fmt);
+      expect(back).not.toBeNull();
+      // 幂等
+      expect(patchMcp(out, image(), fmt, { toolTimeoutSec: 300 }).text).toBe(out);
+    }
+  });
+});
+
+describe("dsh 生图实例", () => {
+  it("两条 server 各自一个 dsh-mcp-client 实例,可分别移除", () => {
+    const withSearch = patchMcp("", spec(), "dsh").text;
+    expect(withSearch).toContain("deepseek-search-mcp");
+    const both = patchMcp(withSearch, image(), "dsh").text;
+    expect(both).toContain("deepseek-search-mcp");
+    expect(both).toContain("axon-image-mcp");
+    expect(readMcpEntry(both, MCP_IMAGE_SERVER, "dsh")!.env.AXON_IMAGE_API_KEY).toBe("user_test");
+    const removed = removeMcpEntry(both, MCP_IMAGE_SERVER, "dsh");
+    expect(readMcpEntry(removed.text, MCP_IMAGE_SERVER, "dsh")).toBeNull();
+    expect(readMcpEntry(removed.text, "deepseek-search", "dsh")).not.toBeNull();
+    expect(removed.text).not.toContain("axon-image-mcp");
+  });
+});
+
+describe("checkImageEntry", () => {
+  const want = image();
+  const bases = imageBaseCandidates(BASE);
+
+  it("missing / ok / stale 三态", () => {
+    expect(checkImageEntry(null, want, bases).state).toBe("missing");
+    const ok = patchMcp("", want, "codex").text;
+    expect(checkImageEntry(readMcpEntry(ok, MCP_IMAGE_SERVER, "codex"), want, bases).state).toBe("ok");
+    const stale = patchMcp("", image({ apiKey: "user_old" }), "codex").text;
+    expect(checkImageEntry(readMcpEntry(stale, MCP_IMAGE_SERVER, "codex"), want, bases).state).toBe("stale");
+  });
+
+  it("写成候选别名端点也算一致", () => {
+    const alias = patchMcp("", image({ imagesBase: "http://gw.example:11636/v1" }), "claude").text;
+    expect(checkImageEntry(readMcpEntry(alias, MCP_IMAGE_SERVER, "claude"), want, bases).state).toBe("ok");
+  });
+
+  it("args 或 command 不符算待更新", () => {
+    const wrongArgs = patchMcp("", { ...want, args: ["--mcp-search"] }, "hermes").text;
+    expect(checkImageEntry(readMcpEntry(wrongArgs, MCP_IMAGE_SERVER, "hermes"), want, bases).state).toBe("stale");
+    const wrongCmd = patchMcp("", { ...want, command: "/old/Axon" }, "hermes").text;
+    expect(checkImageEntry(readMcpEntry(wrongCmd, MCP_IMAGE_SERVER, "hermes"), want, bases).state).toBe("stale");
   });
 });

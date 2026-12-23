@@ -22,6 +22,12 @@ import {
 export const MCP_DEEPSEEK_SERVER = "deepseek-search";
 /** 内置搜索 MCP 服务的子命令参数(与 Rust main.rs 的 `--mcp-search` 分支对应)。 */
 export const MCP_SEARCH_FLAG = "--mcp-search";
+/** 内置文生图 MCP 服务的 server 名(写在各 Agent MCP 配置里,与 deepseek-search 并列)。 */
+export const MCP_IMAGE_SERVER = "axon-image";
+/** 内置文生图 MCP 服务的子命令参数(与 Rust main.rs 的 `--mcp-image` 分支对应)。 */
+export const MCP_IMAGE_FLAG = "--mcp-image";
+/** 默认生图模型(网关 /api/v1/images/generations 当前支持 openai/gpt-image-2)。 */
+export const IMAGE_MODEL_DEFAULT = "openai/gpt-image-2";
 
 /** 支持写入 MCP 的客户端(dsh 走 cordis.patch.yml 的 insert 补丁;WorkBuddy/CodeBuddy 用 mcp.json)。 */
 export type McpFormat = "codex" | "grok" | "claude" | "pi" | "omp" | "opencode" | "hermes" | "dsh" | "workbuddy" | "codebuddy";
@@ -81,6 +87,45 @@ export function toolBaseCandidates(baseUrl: string): string[] {
   return out;
 }
 
+/** 生图 MCP 条目(与 deepseekSpec 并列):command 指向 app 自身,args 固定 `--mcp-image`,
+ *  env 复用当前连接(AXON_IMAGE_API_KEY + AXON_IMAGE_API_BASE_URL,服务实际调用 {base}/images/generations)。 */
+export function imageSpec(input: { apiKey: string; imagesBase: string; name?: string; exePath: string }): McpServerSpec {
+  const base = input.imagesBase.trim().replace(/\/+$/, "");
+  const exePath = input.exePath.trim();
+  if (!exePath) throw new Error("缺少 Axon 可执行文件路径,无法生成 MCP 配置");
+  return {
+    name: input.name?.trim() || MCP_IMAGE_SERVER,
+    command: exePath,
+    args: [MCP_IMAGE_FLAG],
+    env: {
+      AXON_IMAGE_API_KEY: input.apiKey,
+      AXON_IMAGE_API_BASE_URL: base,
+    },
+  };
+}
+
+/**
+ * 生图端点 base 候选(按优先级):baseUrl 原样(OpenAI 兼容入口,.../api/v1 → {base}/images/generations),
+ * 退到 origin 的 /api/v1 与 /v1。与 toolBaseCandidates 平行(只是没有 /tools 后缀)。
+ */
+export function imageBaseCandidates(baseUrl: string): string[] {
+  const base = normBase(baseUrl);
+  if (!base) return [];
+  const out: string[] = [];
+  const push = (u: string): void => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+  push(base);
+  try {
+    const u = new URL(base);
+    push(`${u.origin}/api/v1`);
+    push(`${u.origin}/v1`);
+  } catch {
+    // 非绝对 URL:只保留直接拼接的候选
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // TOML(Codex / Grok):[mcp_servers.<name>] + [mcp_servers.<name>.env]
 // ---------------------------------------------------------------------------
@@ -112,12 +157,14 @@ export function patchTomlMcp(
   text: string,
   spec: McpServerSpec,
   startupTimeoutSec?: number,
+  toolTimeoutSec?: number,
 ): { text: string; changes: string[] } {
   const key = tomlKey(spec.name);
   const header = `[mcp_servers.${key}]`;
   const block: string[] = [header, `command = ${tomlString(spec.command)}`];
   block.push(`args = [${spec.args.map(tomlString).join(", ")}]`);
   if (startupTimeoutSec && startupTimeoutSec > 0) block.push(`startup_timeout_sec = ${startupTimeoutSec}`);
+  if (toolTimeoutSec && toolTimeoutSec > 0) block.push(`tool_timeout_sec = ${toolTimeoutSec}`);
   block.push("", `[mcp_servers.${key}.env]`);
   for (const [k, v] of Object.entries(spec.env)) {
     if (!v) continue;
@@ -129,12 +176,12 @@ export function patchTomlMcp(
   if (headerIdx === -1) {
     const head = text.replace(/\s+$/, "");
     const next = head.length === 0 ? `${block.join("\n")}\n` : `${head}\n\n${block.join("\n")}\n`;
-    return { text: next, changes: [`新增 ${header}(内置搜索服务 + env)`] };
+    return { text: next, changes: [`新增 ${header}(内置服务 + env)`] };
   }
   const prefix = `[mcp_servers.${key}`;
   const end = tomlBlockEnd(lines, headerIdx, prefix);
   const next = [...lines.slice(0, headerIdx), ...block, ...lines.slice(end)].join("\n");
-  return { text: next, changes: [`更新 ${header}(内置搜索服务 + env)`] };
+  return { text: next, changes: [`更新 ${header}(内置服务 + env)`] };
 }
 
 function readTomlMcp(text: string, name: string): McpServerSpec | null {
@@ -350,15 +397,19 @@ function removeYamlMcp(text: string, name: string): { text: string; changes: str
 // 写完再用 YAML 解析校验;provider 写入仍走 settings.yaml,不受影响。
 // ---------------------------------------------------------------------------
 
-const DSH_MCP_ID = "deepseek-search-mcp";
 const DSH_MCP_PLUGIN = "@deepseek-ai/dsh-mcp-client";
+
+/** dsh 补丁层里每个 server 对应一个 dsh-mcp-client 实例;id 按 server 名派生(deepseek-search-mcp / axon-image-mcp)。 */
+function dshMcpId(name: string): string {
+  return `${name}-mcp`;
+}
 
 function dshItemLines(spec: McpServerSpec, indent: number): string[] {
   const i = " ".repeat(indent);
   const b = `${i}  `;
   const c = `${i}    `;
   const lines = [
-    `${i}- id: ${DSH_MCP_ID}`,
+    `${i}- id: ${dshMcpId(spec.name)}`,
     `${b}name: '${DSH_MCP_PLUGIN}'`,
     `${b}config:`,
     `${c}serverName: ${spec.name}`,
@@ -408,7 +459,8 @@ function assertDshDocOk(text: string): void {
 }
 
 export function patchDshMcp(text: string, spec: McpServerSpec): { text: string; changes: string[] } {
-  const entryRe = new RegExp(`^([ \\t]*)-[ \\t]+id:[ \\t]*["']?${escapeRegExp(DSH_MCP_ID)}["']?[ \\t]*$`, "m");
+  const id = dshMcpId(spec.name);
+  const entryRe = new RegExp(`^([ \\t]*)-[ \\t]+id:[ \\t]*["']?${escapeRegExp(id)}["']?[ \\t]*$`, "m");
   const found = entryRe.exec(text);
   if (found && found.index !== undefined) {
     // 原位替换已有实例(保留尾部空行与其它补丁)
@@ -419,7 +471,7 @@ export function patchDshMcp(text: string, spec: McpServerSpec): { text: string; 
     const coreEnd = trailingBlankStart(text, lineAfter(text, afterHeader), end);
     const next = applyTextOps(text, [{ start, end: coreEnd, replacement: `${dshItemLines(spec, indent).join("\n")}\n` }]);
     assertDshDocOk(next);
-    return { text: next, changes: [`更新 - id: ${DSH_MCP_ID}`] };
+    return { text: next, changes: [`更新 - id: ${id}`] };
   }
 
   const insert = findInsertBlock(text);
@@ -436,7 +488,7 @@ export function patchDshMcp(text: string, spec: McpServerSpec): { text: string; 
     next = head.length === 0 ? `${block}\n` : `${head}\n\n${block}\n`;
   }
   assertDshDocOk(next);
-  return { text: next, changes: [`insert @deepseek-ai/dsh-mcp-client(${DSH_MCP_ID})`] };
+  return { text: next, changes: [`insert @deepseek-ai/dsh-mcp-client(${id})`] };
 }
 
 function readDshMcp(text: string, name: string): McpServerSpec | null {
@@ -465,8 +517,9 @@ function readDshMcp(text: string, name: string): McpServerSpec | null {
   return null;
 }
 
-function removeDshMcp(text: string): { text: string; changes: string[] } {
-  const entryRe = new RegExp(`^([ \\t]*)-[ \\t]+id:[ \\t]*["']?${escapeRegExp(DSH_MCP_ID)}["']?[ \\t]*$`, "m");
+function removeDshMcp(text: string, name: string): { text: string; changes: string[] } {
+  const id = dshMcpId(name);
+  const entryRe = new RegExp(`^([ \\t]*)-[ \\t]+id:[ \\t]*["']?${escapeRegExp(id)}["']?[ \\t]*$`, "m");
   const found = entryRe.exec(text);
   if (!found || found.index === undefined) return { text, changes: [] };
   const start = found.index;
@@ -481,19 +534,24 @@ function removeDshMcp(text: string): { text: string; changes: string[] } {
   if (insert && !/^[ \t]*- /m.test(next.slice(insert.bodyStart, insert.bodyEnd))) {
     next = applyTextOps(next, [{ start: insert.start, end: insert.bodyEnd, replacement: "" }]).replace(/\n{3,}/g, "\n\n");
   }
-  return { text: next.replace(/\s+$/, "\n"), changes: [`移除 - id: ${DSH_MCP_ID}`] };
+  return { text: next.replace(/\s+$/, "\n"), changes: [`移除 - id: ${id}`] };
 }
 
 // ---------------------------------------------------------------------------
 // 统一入口
 // ---------------------------------------------------------------------------
 
-export function patchMcp(text: string, spec: McpServerSpec, format: McpFormat): { text: string; changes: string[] } {
+export function patchMcp(
+  text: string,
+  spec: McpServerSpec,
+  format: McpFormat,
+  opts?: { toolTimeoutSec?: number },
+): { text: string; changes: string[] } {
   switch (format) {
     case "codex":
     case "grok":
-      // 给足启动超时:首次拉起内置搜索服务 + 冷启动环境也从容。
-      return patchTomlMcp(text, spec, 120);
+      // 给足启动超时:首次拉起内置服务 + 冷启动环境也从容;生图可设更长的工具超时(生成耗时几十秒)。
+      return patchTomlMcp(text, spec, 120, opts?.toolTimeoutSec);
     case "claude":
     case "pi":
     case "omp":
@@ -542,7 +600,7 @@ export function removeMcpEntry(text: string, name: string, format: McpFormat): {
     case "hermes":
       return removeYamlMcp(text, name);
     case "dsh":
-      return removeDshMcp(text);
+      return removeDshMcp(text, name);
   }
 }
 
@@ -574,6 +632,26 @@ export function checkMcpEntry(entry: McpServerSpec | null, want: McpServerSpec, 
   const normalized = (bases.length > 0 ? bases : [want.env.DEEPSEEK_SEARCH_API_BASE_URL]).map(normBase);
   if (!base || !normalized.includes(normBase(base))) {
     return { state: "stale", base, detail: `端点 ${base ?? "(空)"} 不是当前网关的工具端点` };
+  }
+  return { state: "ok", base, detail: "与当前连接一致" };
+}
+
+/** 比对文件里的生图条目(axon-image)与期望值;语义与 checkMcpEntry 相同。 */
+export function checkImageEntry(entry: McpServerSpec | null, want: McpServerSpec, bases: string[]): McpEntryCheck {
+  if (!entry) return { state: "missing", base: null, detail: "未写入" };
+  const base = entry.env.AXON_IMAGE_API_BASE_URL || null;
+  if (entry.command !== want.command) {
+    return { state: "stale", base, detail: `command = ${entry.command}(期望 ${want.command})` };
+  }
+  if (entry.args.join(" ") !== want.args.join(" ")) {
+    return { state: "stale", base, detail: `args = ${entry.args.join(" ") || "(空)"}` };
+  }
+  if (entry.env.AXON_IMAGE_API_KEY !== want.env.AXON_IMAGE_API_KEY) {
+    return { state: "stale", base, detail: "API Key 与当前连接不一致" };
+  }
+  const normalized = (bases.length > 0 ? bases : [want.env.AXON_IMAGE_API_BASE_URL]).map(normBase);
+  if (!base || !normalized.includes(normBase(base))) {
+    return { state: "stale", base, detail: `端点 ${base ?? "(空)"} 不是当前网关的生图端点` };
   }
   return { state: "ok", base, detail: "与当前连接一致" };
 }

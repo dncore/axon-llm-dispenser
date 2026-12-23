@@ -808,6 +808,33 @@ async function runScenarios(cdp) {
     await waitFor(`!${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.deepseek-search]') && document.getElementById('mcp-chip-codex').classList.contains('missing')`),
   );
 
+  // ---- MCP 文生图(axon-image):与联网搜索并列的第二行 ----
+  check("MCP 卡片:文生图同样列出 10 个客户端", await waitFor(`document.querySelectorAll('#mcp-image-agents .mcp-chip').length === 10`));
+  check(
+    "MCP 文生图:行内有内置生图服务与 generate_image 说明",
+    await evaluate(`(() => { const t = document.getElementById('mcp-image-server').textContent; return t.includes('文生图') && t.includes('内置生图服务') && t.includes('generate_image'); })()`),
+  );
+  await evaluate(`document.getElementById('mcp-image-chip-codex').click()`);
+  check(
+    "MCP 文生图写入 Codex:出现 mcp_servers.axon-image、--mcp-image、tool_timeout_sec 与 env",
+    await waitFor(
+      `${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.axon-image]') && ${F("/mock/home/.codex/config.toml")}.includes('args = ["--mcp-image"]') && ${F("/mock/home/.codex/config.toml")}.includes('tool_timeout_sec = 300') && ${F("/mock/home/.codex/config.toml")}.includes('AXON_IMAGE_API_BASE_URL')`,
+    ),
+  );
+  check("MCP 文生图写入 Codex:芯片变为已接入", await waitFor(`document.getElementById('mcp-image-chip-codex').classList.contains('ok')`));
+  check("MCP 文生图写入 Codex:既有 provider 配置未被破坏", await evaluate(`${F("/mock/home/.codex/config.toml")}.includes('[model_providers.axon]')`));
+
+  await evaluate(`document.getElementById('btn-mcp-image-remove').click()`);
+  check(
+    "MCP 文生图移除:二次确认提到 axon-image",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('axon-image'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '移除') b.click(); })`);
+  check(
+    "MCP 文生图移除:条目消失、芯片回到未写入",
+    await waitFor(`!${F("/mock/home/.codex/config.toml")}.includes('[mcp_servers.axon-image]') && document.getElementById('mcp-image-chip-codex').classList.contains('missing')`),
+  );
+
   // ---- Claude settings.json 非严格 JSON:客户端会整份跳过,状态里必须说清楚 ----
   await evaluate(`(() => { window.__MOCK__.fs['/mock/home/.claude/settings.json'] = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://localhost:17322', ANTHROPIC_AUTH_TOKEN: 'sk-test' } }).replace(/}$/, ',\\n}'); return true; })()`);
   await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);

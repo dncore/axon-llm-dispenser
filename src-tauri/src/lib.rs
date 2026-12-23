@@ -4,6 +4,7 @@ pub mod claude_proxy;
 pub mod debug_server;
 mod commands;
 mod desktop_client;
+pub mod mcp_image;
 pub mod mcp_search;
 pub mod proxy;
 
@@ -228,6 +229,7 @@ pub fn run() {
             commands::detect_cli_in,
             commands::fetch_models,
             commands::probe_tools_endpoint,
+            commands::probe_images_endpoint,
             commands::open_url,
             commands::app_version,
             commands::self_exe_path,

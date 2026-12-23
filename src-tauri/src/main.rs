@@ -14,6 +14,11 @@ fn main() {
         axon_llm_dispenser_lib::mcp_search::run_stdio();
         return;
     }
+    // 内置文生图 MCP 服务(stdio):由各 Agent 的 MCP 配置直接拉起本可执行文件。
+    if args.len() >= 2 && args[1] == "--mcp-image" {
+        axon_llm_dispenser_lib::mcp_image::run_stdio();
+        return;
+    }
     axon_llm_dispenser_lib::log_startup("main(): start");
     // 独立代理模式:由 GUI 以 `--proxy-server <port> <upstream> <pattern>` 拉起,
     // 脱离窗口常驻,Codex 的 base_url 指向它(127.0.0.1)。

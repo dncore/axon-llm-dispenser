@@ -23,7 +23,7 @@
 ## 目录
 
 - [安装](#安装) · [快速开始](#快速开始) · [支持的工具](#支持的工具)
-- [功能](#功能)：[连接管理](#连接管理) / [模型列表](#模型列表) / [接入详情与配置编辑器](#接入详情与配置编辑器) / [写入策略](#写入策略) / [备份与还原](#备份与还原) / [安装与升级](#安装与升级) / [MCP 联网搜索](#mcp-联网搜索) / [日志面板](#日志面板) / [调试接口](#调试接口)
+- [功能](#功能)：[连接管理](#连接管理) / [模型列表](#模型列表) / [接入详情与配置编辑器](#接入详情与配置编辑器) / [写入策略](#写入策略) / [备份与还原](#备份与还原) / [安装与升级](#安装与升级) / [MCP 联网搜索](#mcp-联网搜索) / [MCP 文生图](#mcp-文生图) / [日志面板](#日志面板) / [调试接口](#调试接口)
 - [网关兼容](#网关兼容) · [截图](#截图) · [从源码构建](#从源码构建) · [技术栈](#技术栈)
 
 ## 安装
@@ -135,6 +135,16 @@ brew install --cask axon-llm-dispenser
 - **凭据复用当前连接**：`DEEPSEEK_API_KEY` 取当前 API Key，两个 `*_BASE_URL` 取当前 Base URL 后接 `/tools`。写入前会 `POST {base}/search` 探测，200 / 401 / 402 / 404 分别对应可用 / Key 无效 / 额度不足 / 换下一个候选端点。
 - 支持 10 个客户端（Reasonix 除外），只增删改 `deepseek-search` 这一条，其它 MCP server 原样保留。
 - 常见坑：Claude Code 读的是 `~/.claude.json` 而不是 `settings.json`；CodeBuddy 的文件名带点（`.mcp.json`）；WorkBuddy 的文件**不能有 BOM**，且新条目要在界面里批准一次才会连。
+
+### MCP 文生图
+
+把网关的 OpenAI 兼容 `POST /api/v1/images/generations` 以 MCP 工具（`generate_image`）接回各 Agent——给自定义 provider 加上生图能力。与联网搜索并列（卡片里的第二行），互不影响。
+
+- **内置服务，无需 Node.js**：`generate_image` 实现在 Axon 可执行文件里（`--mcp-image` 子命令），写进配置的 `command` 指向 app 自身路径；server 名 `axon-image`。移动 app 位置后需重新点「写入」。
+- **凭据复用当前连接**：`AXON_IMAGE_API_KEY` 取当前 API Key，`AXON_IMAGE_API_BASE_URL` 取当前 Base URL（服务实际调用 `{base}/images/generations`）。写入前 `GET {base}/images/generations` 探测路由（405 = 路由存在，生成走 POST）。
+- **参数**：`prompt`（必填）、`size`（`auto` / `1024x1024` / `1536x1024` / `1024x1536` / `2048x2048` / `2048x1152` / `3840x2160` / `2160x3840`，或自定义 `WIDTHxHEIGHT`）、`quality`（`auto` / `low` / `medium` / `high`）、`output_path`、`model`（默认 `openai/gpt-image-2`）。
+- **输出**：图片（`data[].b64_json`）保存到本机并返回绝对路径；默认目录 `~/Pictures/axon-images`（可用 `AXON_IMAGE_OUTPUT_DIR` 覆盖），调用时传 `output_path` 可指定文件或目录。
+- 支持 10 个客户端（Reasonix 除外），只增删改 `axon-image` 这一条；Codex / Grok 会写入 `tool_timeout_sec = 300`（生成常需几十秒，默认 60 秒可能被截断）。
 
 ### 日志面板
 
