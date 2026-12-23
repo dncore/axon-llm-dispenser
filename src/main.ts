@@ -962,15 +962,15 @@ async function promptClientRestart(): Promise<void> {
   restartPromptOpen = true;
   await new Promise<void>((resolve) => {
     const overlay = h("div", { class: "modal-overlay" }, []);
-    const msg = detectFailed
-      ? "请手动重启 ChatGPT 客户端"
-      : `检测到 ${[...new Set(clients.map((c) => c.name))].join("、")} 正在运行`;
+    const runningNames = [...new Set(clients.map((c) => c.name))].join("、");
+    const restartText = detectFailed
+      ? "请手动重启 ChatGPT 后生效"
+      : `检测到 ${runningNames} 正在运行，需重启后生效`;
     const later = h("button", { class: "btn btn-ghost", type: "button" }, [detectFailed ? "我已重启" : "稍后"]);
     const restartBtn = h("button", { class: "btn", type: "button", id: "btn-restart-client" }, [detectFailed ? "知道了" : "立即重启"]);
     const modal = h("div", { class: "modal modal-sm restart-modal" }, [
       h("h3", {}, ["重启 ChatGPT"]),
-      h("div", { class: "restart-required" }, ["需要重启 ChatGPT 后生效"]),
-      h("div", { class: "modal-sub" }, [msg]),
+      h("div", { class: "restart-required" }, [restartText]),
       h("div", { class: "modal-footer" }, detectFailed ? [restartBtn] : [later, restartBtn]),
     ]);
     const close = (): void => {

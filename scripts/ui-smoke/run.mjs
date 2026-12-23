@@ -531,9 +531,9 @@ async function runScenarios(cdp) {
     await evaluate(`JSON.parse(${F("/mock/home/.codex/models.json")}).models.length === ${modelsBeforeOfficial}`),
   );
   check("官方账号:落盘记录模式", await evaluate(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).codexAccount === 'official'`));
-  check("切换后直接弹出重启客户端弹窗", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && !!o.querySelector('.restart-modal') && o.textContent.includes('检测到 ChatGPT 正在运行'); })()`));
-  const restartModal = await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); const w = o.querySelector('.restart-required'); return { text: o.textContent, weight: w ? getComputedStyle(w).fontWeight : '' }; })()`);
-  check("重启弹窗:红字提示并引导立即重启", restartModal.text.includes('需要重启 ChatGPT 后生效') && restartModal.text.includes('立即重启') && Number(restartModal.weight) >= 700);
+  check("切换后直接弹出重启客户端弹窗", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && !!o.querySelector('.restart-modal') && o.textContent.includes('检测到 ChatGPT 正在运行，需重启后生效'); })()`));
+  const restartModal = await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); const w = o.querySelector('.restart-required'); return { text: o.textContent, warn: w?.textContent ?? '', color: w ? getComputedStyle(w).color : '', weight: w ? getComputedStyle(w).fontWeight : '' }; })()`);
+  check("重启弹窗:单行红字提示并引导立即重启", restartModal.warn === '检测到 ChatGPT 正在运行，需重启后生效' && restartModal.text.includes('立即重启') && /rgb\(220, 38, 38\)/.test(restartModal.color) && Number(restartModal.weight) >= 700, JSON.stringify(restartModal));
   if (SHOT_DIR) await shot("codex-restart.png");
   await evaluate(`document.getElementById('btn-restart-client').click()`);
   check("点击立即重启:调用桌面客户端重启命令", await waitFor(`window.__MOCK__.restarts.length === 1`));

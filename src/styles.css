@@ -1181,8 +1181,7 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
   font-weight: 700;
   line-height: 1.4;
 }
-.restart-modal .restart-required { margin-bottom: 6px; }
-.restart-modal .modal-sub { margin-bottom: 0; }
+.restart-modal .restart-required { margin-bottom: 0; }
 
 /* Codex 端点选择弹窗 */
 .codex-config-modal { width: min(560px, 100%); }
