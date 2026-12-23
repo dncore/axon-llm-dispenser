@@ -18,6 +18,7 @@ import { parseDocument as parseYamlDocument } from "yaml";
 import type { AgentInventory, ProviderEntry } from "./core/provider-inventory";
 import type { AgentModel } from "./core/agent-models";
 import { fallbackAutostartChecked } from "./core/autostart";
+import { candidateToProfile, collectImportCandidates, findDuplicateProfileForCandidate, mergeCandidateIntoProfile } from "./core/profile-import";
 // 开机自启(macOS LaunchAgent / Windows 注册表),状态由系统侧查询,不入 AppConfig。
 import { enable as autostartEnable, disable as autostartDisable, isEnabled as autostartIsEnabled } from "@tauri-apps/plugin-autostart";
 
@@ -185,9 +186,8 @@ function build(): void {
     endpointSection("Anthropic 端点", "input-anthropic", "留空自动推导:/api/v1 → /api/anthropic", "Claude 专用；留空时根据 Base URL 自动推导。"),
     endpointSection("ChatGPT 兼容端点", "input-chatgpt", "留空则与 Base URL 一致", "仅用于配置 Codex 的 base_url；留空时自动使用 Base URL。"),
     h("div", { class: "row conn-actions" }, [
-      h("button", { id: "btn-test", class: "btn", type: "button", title: "连接并保存:拉取模型列表,成功后设为当前连接" }, ["连接并保存"]),
+      h("button", { id: "btn-save", class: "btn", type: "button", title: "保存并验证连接:拉取模型列表,成功后设为当前连接" }, ["保存"]),
       h("button", { id: "btn-set-active", class: "btn btn-ghost", type: "button", title: "只切换为当前连接,不重新拉取模型" }, ["设为当前"]),
-      h("button", { id: "btn-save", class: "btn btn-ghost", type: "button", title: "只保存当前连接,不重新拉取模型" }, ["保存"]),
       h("button", { id: "btn-del-config", class: "btn btn-danger", type: "button", title: "删除这套连接" }, ["删除"]),
     ]),
   ]);
@@ -1886,7 +1886,7 @@ function syncOnboarding(): void {
       banner.style.display = "none";
     } else {
       const text = banner.querySelector(".guide-text") as El;
-      text.textContent = "开始使用:在「连接管理」填写 Base URL 与 API Key → 点「连接并保存」→ 点任意 Agent 的「配置」写入";
+      text.textContent = "开始使用:在「连接管理」填写 Base URL 与 API Key → 点「保存」→ 点任意 Agent 的「配置」写入";
       banner.style.display = "flex";
     }
   }
@@ -3331,6 +3331,8 @@ function initFooterMin(): void {
 // ---------------------------------------------------------------------------
 
 let profileOverlay: El | null = null;
+/** 打开连接管理时的配置快照:关闭弹窗(未保存)时还原,丢弃未保存的编辑。 */
+let profileSnapshot: appcfg.AppConfig | null = null;
 
 function renderProfileList(): void {
   const list = document.getElementById("profile-list");
@@ -3370,6 +3372,7 @@ function openProfileModal(): void {
     renderProfileList();
     return;
   }
+  profileSnapshot = appcfg.cloneConfig(config);
   const overlay = h("div", { class: "modal-overlay" }, []);
   const modal = h("div", { class: "modal profile-modal" }, [
     h("h3", {}, ["连接管理"]),
@@ -3377,6 +3380,7 @@ function openProfileModal(): void {
     h("div", { id: "profile-list", class: "profile-list" }, []),
     h("div", { class: "profile-detail" }, [h("div", { id: "profile-detail-title", class: "profile-detail-title" }, [])]),
     h("div", { class: "modal-footer" }, [
+      h("button", { id: "btn-profile-import", class: "btn btn-ghost", type: "button", title: "读取本机已安装 Agent 配置里的 custom provider,保存为连接配置(保存前会二次确认)" }, ["读取已安装 Agent 配置"]),
       h("button", { id: "btn-profile-new", class: "btn btn-ghost", type: "button" }, ["新建配置"]),
       h("button", { id: "btn-profile-close", class: "btn btn-ghost", type: "button" }, ["关闭"]),
     ]),
@@ -3400,6 +3404,7 @@ function openProfileModal(): void {
     fillFormFromProfile(p);
     renderProfileList();
   });
+  $("btn-profile-import").addEventListener("click", () => void run("读取已安装 Agent 配置", importProfilesFromAgents));
   const p = editingProfile();
   if (p) fillFormFromProfile(p);
   renderProfileList();
@@ -3407,20 +3412,25 @@ function openProfileModal(): void {
 
 function closeProfileModal(): void {
   if (!profileOverlay) return;
-  // 关闭时把表单写回内存;只有必填项齐全才落盘(缺项的半成品留在本次会话里,不写 config.json)
-  readFields();
-  if (validateForm().length === 0) {
-    void persistConfig();
-  } else {
-    notify("当前配置未填完整,未保存(补齐后可点「保存」)", "info");
+  // 关闭 = 放弃未保存的编辑:恢复打开弹窗时的配置快照(成功保存 / 设为当前 / 删除 / 导入后会刷新快照)。
+  // 不再在关闭时静默落盘:未经过「保存」的配置不写 config.json,避免出现「存了但没验证/没生效」的中间态。
+  if (profileSnapshot) {
+    config = appcfg.cloneConfig(profileSnapshot);
   }
   editingProfileId = config.activeProfileId;
   fillForm(config);
   renderGatewayChip();
+  renderProfileList();
+  syncOnboarding();
   $("conn-host").appendChild($("conn-panel"));
   $("conn-panel").hidden = true;
   profileOverlay.remove();
   profileOverlay = null;
+}
+
+/** 把当前 config 拍成新快照(连接管理里成功保存 / 删除 / 导入之后调用,关闭弹窗时不回滚这些改动)。 */
+function syncProfileSnapshot(): void {
+  if (profileOverlay) profileSnapshot = appcfg.cloneConfig(config);
 }
 
 /** 按当前配置拉起(或重启)Codex 转换代理;profile 切换后必须重跑。 */
@@ -3447,20 +3457,69 @@ async function ensureCodexProxy(): Promise<boolean> {
   }
 }
 
-/** 把正在编辑的连接设为当前;test=true 时重新拉取模型列表。 */
-async function activateEditingProfile(opts: { test: boolean }): Promise<boolean> {
+/** 保存前查重:同 Base URL + 同 API Key 的其它 profile(名称/显示名不同也算同一个)。
+ *  命中时弹二次确认,同意就把重复项合并成一条(保留已有配置id/名称,补全它缺失的端点)。
+ *  返回 false = 用户取消保存。 */
+async function resolveDuplicateBeforeSave(): Promise<boolean> {
+  const cur = editingProfile();
+  if (!cur) return true;
+  const dup = appcfg.findDuplicateProfile(config.profiles, cur, cur.id);
+  if (!dup) return true;
+  const ok = await confirmDialogAsync(
+    `已存在相同 Base URL 与 API Key 的配置「${appcfg.effectiveDisplayName(dup)}」(名称/显示名不同也算重复)。\n` +
+      `合并为一条配置(保留已有配置,补全它缺少的端点;不再新建)?`,
+    "合并",
+    "取消",
+  );
+  if (!ok) {
+    notify("未保存:与现有配置重复(Base URL 与 API Key 相同)", "info");
+    return false;
+  }
+  const merged = appcfg.mergeProfileFields(dup, cur);
+  config.profiles = config.profiles
+    .map((p) => (p.id === merged.id ? merged : p))
+    .filter((p) => p.id !== cur.id);
+  editingProfileId = merged.id;
+  fillFormFromProfile(merged);
+  log([`已合并重复配置:保留「${appcfg.effectiveDisplayName(merged)}」(与「${appcfg.effectiveDisplayName(cur)}」的 Base URL 与 API Key 相同)`]);
+  return true;
+}
+
+/** 提交正在编辑的配置:校验 → 去重合并 → 设为当前 → (test) 拉取模型验证连接 → 落盘 → 刷新界面。 */
+async function commitEditingProfile(opts: { test: boolean }): Promise<boolean> {
   readFields();
   const errs = validateForm();
   if (errs.length > 0) {
     showFormErrors(errs);
     return false;
   }
-  config = appcfg.applyProfile(config, editingProfileId);
+  if (!(await resolveDuplicateBeforeSave())) return false;
+  const prevActiveId = config.activeProfileId;
+  const targetId = editingProfileId;
+  config = appcfg.applyProfile(config, targetId);
   editingProfileId = config.activeProfileId;
   await persistConfig();
-  if (opts.test) await fetchAndRenderModels();
-  await persistConfig();
-  fillForm(config);
+  let fetchErr: unknown = null;
+  if (opts.test) {
+    try {
+      await fetchAndRenderModels();
+    } catch (e) {
+      fetchErr = e;
+    }
+  }
+  if (fetchErr) {
+    // 连接验证失败:当前连接退回保存前那条(新配置仍保存在列表里,修好后再点「保存」);
+    // 表单停在出错这条上,方便继续改。
+    if (prevActiveId && prevActiveId !== targetId && config.profiles.some((p) => p.id === prevActiveId)) {
+      config = appcfg.applyProfile(config, prevActiveId);
+    }
+    editingProfileId = targetId;
+    const target = config.profiles.find((p) => p.id === targetId);
+    if (target) fillFormFromProfile(target);
+  } else {
+    fillForm(config);
+  }
+  await persistConfig().catch(() => {});
   renderGatewayChip();
   renderProfileList();
   syncOnboarding();
@@ -3468,7 +3527,98 @@ async function activateEditingProfile(opts: { test: boolean }): Promise<boolean>
   void detectAgentConfigs();
   void ensureCodexProxy();
   void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+  syncProfileSnapshot();
+  if (fetchErr) throw fetchErr;
   return true;
+}
+
+/** 本机 Axon 自己写进 Agent 配置的转换代理地址(Codex / Claude 代理):读取 Agent 配置导入时跳过。 */
+function isAxonLocalProxyUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== "::1") return false;
+    const port = u.port || (u.protocol === "https:" ? "443" : "80");
+    const ports = new Set([
+      String(config.codexProxy?.port ?? CODX_PROXY_DEFAULT_PORT),
+      String(config.claudeProxy?.port ?? CLAUDE_PROXY_DEFAULT_PORT),
+    ]);
+    return ports.has(port);
+  } catch {
+    return false;
+  }
+}
+
+/** 读取已安装 Agent 的 custom provider → 二次确认 → 保存为连接配置(重复项合并进已有配置)。 */
+async function importProfilesFromAgents(): Promise<void> {
+  readFields();
+  const invs = await flows.agentInventories(config);
+  const candidates = collectImportCandidates(invs, { skipUrl: isAxonLocalProxyUrl });
+  if (candidates.length === 0) {
+    notify("未在已安装 Agent 的配置里找到可导入的 custom provider(Base URL 与 API Key 齐全)", "error");
+    return;
+  }
+  const plans = candidates.map((c) => ({ cand: c, dup: findDuplicateProfileForCandidate(config.profiles, c) }));
+  const lines: string[] = [`从已安装 Agent 读取到 ${candidates.length} 条自定义 provider 配置:`];
+  plans.forEach(({ cand, dup }, i) => {
+    lines.push(`${i + 1}) 「${cand.provider}」 ${cand.baseUrl}`);
+    lines.push(`   来源:${cand.sources.map((s) => s.label).join("、")}${cand.active ? "(当前使用)" : ""}`);
+    if (cand.anthropicBaseUrl) lines.push(`   Anthropic 端点:${cand.anthropicBaseUrl}(推导)`);
+    if (cand.chatgptBaseUrl && cand.chatgptBaseUrl !== cand.baseUrl) lines.push(`   ChatGPT 兼容端点:${cand.chatgptBaseUrl}(推导)`);
+    if (dup) lines.push(`   与现有配置「${appcfg.effectiveDisplayName(dup)}」相同(Base URL 与 API Key 一致)→ 合并进该配置,不新建`);
+  });
+  const activeEmpty = !config.baseUrl || !config.apiKey;
+  lines.push("");
+  lines.push(activeEmpty ? "将保存为连接配置并设为当前连接,确认?" : "将保存为连接配置(不切换当前连接),确认?");
+  const ok = await confirmDialogAsync(lines.join("\n"), "导入并保存", "取消");
+  if (!ok) return;
+
+  const importedIds: string[] = [];
+  for (const { cand, dup } of plans) {
+    if (dup) {
+      const merged = mergeCandidateIntoProfile(dup, cand);
+      config.profiles = config.profiles.map((p) => (p.id === merged.id ? merged : p));
+      importedIds.push(merged.id);
+    } else {
+      const p = candidateToProfile(cand);
+      p.provider = appcfg.uniqueProviderName(config.profiles, cand.provider);
+      config.profiles.push(p);
+      importedIds.push(p.id);
+    }
+  }
+  const activeIdx = plans.findIndex((pl) => pl.cand.active);
+  const primaryId = importedIds[activeIdx >= 0 ? activeIdx : 0];
+  if (activeEmpty) {
+    config = appcfg.applyProfile(config, primaryId);
+    editingProfileId = config.activeProfileId;
+    fillForm(config);
+  } else {
+    editingProfileId = primaryId;
+    const primary = config.profiles.find((p) => p.id === primaryId);
+    if (primary) fillFormFromProfile(primary);
+  }
+  renderProfileList();
+  await persistConfig();
+  if (activeEmpty) {
+    try {
+      await fetchAndRenderModels();
+    } catch (e) {
+      notify(`已导入配置,但连接验证失败: ${e}`, "error");
+    }
+  }
+  await persistConfig().catch(() => {});
+  renderGatewayChip();
+  renderProfileList();
+  syncOnboarding();
+  syncProxyEndpointHint();
+  void detectAgentConfigs();
+  if (activeEmpty) {
+    void ensureCodexProxy();
+    void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
+  }
+  syncProfileSnapshot();
+  log([`已从已安装 Agent 导入 ${importedIds.length} 条连接配置`, ...plans.map((pl, i) => `  ${i + 1}) ${pl.cand.provider} · ${pl.cand.baseUrl}`)]);
+  notify(`已保存 ${importedIds.length} 条连接配置`, "info");
 }
 
 // ---------------------------------------------------------------------------
@@ -3916,30 +4066,17 @@ function bind(): void {
     window.addEventListener("pointercancel", stop);
   });
 
+  // 「保存」= 旧的「连接并保存」+「保存」合并:校验 → 去重合并 → 设为当前 → 拉取模型验证连接 → 落盘。
   $("btn-save").addEventListener("click", () =>
     run("保存连接", async () => {
-      readFields();
-      const errs = validateForm();
-      if (errs.length > 0) {
-        showFormErrors(errs);
-        return;
-      }
-      const path = await persistConfig();
-      // 网关地址可能改了:让运行中的代理改用新上游(ensure_running 发现 upstream 不同会重启)
-      void ensureCodexProxy();
-      void flows.ensureClaudeProxy(config).catch((e) => console.warn("[claude-proxy]", e));
-      syncProxyEndpointHint();
-      renderProfileList();
-      renderGatewayChip();
-      notify(`连接已保存: ${path}`);
-      syncOnboarding();
-      void detectAgentConfigs();
+      if (!(await commitEditingProfile({ test: true }))) return;
+      notify(`已保存并切换到「${appcfg.effectiveDisplayName(config)}」`, "info");
     }),
   );
 
   $("btn-set-active").addEventListener("click", () =>
     run("设为当前连接", async () => {
-      if (!(await activateEditingProfile({ test: false }))) return;
+      if (!(await commitEditingProfile({ test: false }))) return;
       notify(`当前连接已切换为「${appcfg.effectiveDisplayName(config)}」`, "info");
     }),
   );
@@ -3969,23 +4106,16 @@ function bind(): void {
         }
         syncProxyEndpointHint();
         void detectAgentConfigs();
+        syncProfileSnapshot();
         notify("连接已删除", "info");
         syncOnboarding();
       });
     }, "删除", "取消", "btn-danger-solid");
   });
 
-  $("btn-test").addEventListener("click", () =>
-    run("连接并保存", async () => {
-      if (!(await activateEditingProfile({ test: true }))) return;
-      const path = await persistConfig();
-      notify(`已切换到「${appcfg.effectiveDisplayName(config)}」并保存: ${path}`, "info");
-    }),
-  );
-
   $("btn-fetch").addEventListener("click", () => {
     clearAgentFocus(); // 重新拉取 = 回到全量模型列表
-    $("btn-test").click();
+    $("btn-save").click();
   });
 
   // 每个 Agent 的「详情」:打开配置文件编辑器

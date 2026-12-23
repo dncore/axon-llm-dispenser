@@ -2,14 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   blankProfile,
   cloneConfig,
+  credentialKey,
   DEFAULT_CONFIG,
   DEFAULT_PROVIDER_NAME,
   effectiveChatgptBaseUrl,
   effectiveDisplayName,
+  findDuplicateProfile,
+  mergeProfileFields,
   migrateAppConfig,
+  normCredentialUrl,
   rememberProvider,
   resolvedCodexBaseUrlSource,
   serializeAppConfig,
+  uniqueProviderName,
 } from "./appconfig";
 import { BACKUP_KEEP_AUTO, isAutoBackupName, pickStaleAutoBackups } from "./backup";
 import { contentHash } from "./util";
@@ -232,5 +237,57 @@ describe("contentHash(写入指纹)", () => {
     expect(contentHash("中文配置")).toBe(contentHash("中文配置"));
     expect(contentHash("")).toBe(contentHash(""));
     expect(contentHash("中文配置")).not.toBe(contentHash("中文配罟"));
+  });
+});
+
+
+describe("配置去重(同 baseUrl + 同 apiKey)", () => {
+  const prof = (id: string, provider: string, displayName: string, baseUrl: string, apiKey: string) => ({
+    ...blankProfile(),
+    id,
+    provider,
+    displayName,
+    baseUrl,
+    apiKey,
+  });
+
+  it("normCredentialUrl 忽略末尾斜杠与主机大小写", () => {
+    expect(normCredentialUrl(" https://GW.example/v1/ ")).toBe("https://gw.example/v1");
+    expect(credentialKey({ baseUrl: "https://gw.example/v1/", apiKey: " K " })).toBe(credentialKey({ baseUrl: "https://gw.example/v1", apiKey: "K" }));
+    expect(credentialKey({ baseUrl: "", apiKey: "K" })).toBe("");
+    expect(credentialKey({ baseUrl: "https://gw.example/v1", apiKey: "" })).toBe("");
+  });
+
+  it("findDuplicateProfile:只看 baseUrl+apiKey,provider 名与显示名不同也算重复;排除自己", () => {
+    const profiles = [
+      prof("p1", "axon", "主网关", "https://gw.example/v1", "K"),
+      prof("p2", "gw2", "另一套", "https://gw2.example/v1", "K2"),
+    ];
+    expect(findDuplicateProfile(profiles, { baseUrl: "https://gw.example/v1/", apiKey: "K", id: "p-new" })?.id).toBe("p1");
+    expect(findDuplicateProfile(profiles, { baseUrl: "https://gw.example/v1", apiKey: "K", id: "p1" })).toBeUndefined(); // 自己不算重复
+    expect(findDuplicateProfile(profiles, { baseUrl: "https://gw.example/v1", apiKey: "K" }, "p1")).toBeUndefined();
+    // 同 URL 不同 Key / 同 Key 不同 URL 都不算重复
+    expect(findDuplicateProfile(profiles, { baseUrl: "https://gw.example/v1", apiKey: "OTHER" })).toBeUndefined();
+    expect(findDuplicateProfile(profiles, { baseUrl: "https://new.example/v1", apiKey: "K" })).toBeUndefined();
+  });
+
+  it("mergeProfileFields:保留 keep 的身份,补全缺失的端点/模型字段", () => {
+    const keep = { ...prof("p1", "axon", "主网关", "https://gw.example/v1", "K"), anthropicBaseUrl: "" };
+    const from = { ...prof("p2", "other", "别的", "https://gw.example/v1", "K"), anthropicBaseUrl: "https://gw.example/api/anthropic", chatgptBaseUrl: "https://gw.example/v1", defaultModel: "m1" };
+    const merged = mergeProfileFields(keep, from);
+    expect(merged.id).toBe("p1");
+    expect(merged.provider).toBe("axon");
+    expect(merged.displayName).toBe("主网关");
+    expect(merged.anthropicBaseUrl).toBe("https://gw.example/api/anthropic");
+    expect(merged.chatgptBaseUrl).toBe("https://gw.example/v1");
+    expect(merged.defaultModel).toBe("m1");
+  });
+
+  it("uniqueProviderName:重名追加 -2/-3", () => {
+    const profiles = [prof("p1", "gw", "", "https://a/v1", "k"), prof("p2", "gw-2", "", "https://b/v1", "k")];
+    expect(uniqueProviderName(profiles, "gw")).toBe("gw-3");
+    expect(uniqueProviderName(profiles, "gw2")).toBe("gw2");
+    expect(uniqueProviderName(profiles, "")).toBe("axon");
+    expect(uniqueProviderName(profiles, "gw", "p1")).toBe("gw");
   });
 });

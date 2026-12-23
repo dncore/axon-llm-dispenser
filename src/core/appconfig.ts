@@ -342,3 +342,71 @@ export function serializeAppConfig(cfg: AppConfig): Record<string, unknown> {
   out.logView = remembered.logView === "raw" ? "raw" : "normal";
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// 配置去重(同 Base URL + 同 API Key = 同一条连接;名称/显示名不参与比较)
+// ---------------------------------------------------------------------------
+
+/** 归一化凭据用 URL:去首尾空白与末尾斜杠;主机名小写(URL host 大小写不敏感),路径保持原样。 */
+export function normCredentialUrl(u: string): string {
+  const t = u.trim().replace(/\/+$/, "");
+  if (!t) return "";
+  try {
+    const url = new URL(t);
+    const path = url.pathname.replace(/\/+$/, "");
+    return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
+  } catch {
+    return t;
+  }
+}
+
+/** 去重键:同 baseUrl + 同 apiKey。任一为空时返回空串(空配置不参与去重)。 */
+export function credentialKey(p: { baseUrl: string; apiKey: string }): string {
+  const base = normCredentialUrl(p.baseUrl);
+  const key = p.apiKey.trim();
+  return base && key ? `${base}\n${key}` : "";
+}
+
+/** 在 profiles 里找与 candidate 同 baseUrl+apiKey 的另一条配置(excludeId 用于排除自己)。 */
+export function findDuplicateProfile(
+  profiles: GatewayProfile[],
+  candidate: { baseUrl: string; apiKey: string; id?: string },
+  excludeId?: string,
+): GatewayProfile | undefined {
+  const key = credentialKey(candidate);
+  if (!key) return undefined;
+  const skip = excludeId ?? candidate.id;
+  return profiles.find((p) => p.id !== skip && credentialKey(p) === key);
+}
+
+/** 合并重复配置:以 keep 的 id / provider / 显示名为准,用 from 补全 keep 缺失的端点/模型字段。 */
+export function mergeProfileFields(keep: GatewayProfile, from: GatewayProfile): GatewayProfile {
+  const pick = (a: string | undefined, b: string | undefined): string => (a?.trim() ? (a as string) : (b ?? ""));
+  return {
+    ...keep,
+    anthropicBaseUrl: pick(keep.anthropicBaseUrl, from.anthropicBaseUrl),
+    chatgptBaseUrl: pick(keep.chatgptBaseUrl, from.chatgptBaseUrl),
+    defaultModel: pick(keep.defaultModel, from.defaultModel),
+    codexBaseUrlSource: keep.codexBaseUrlSource ?? from.codexBaseUrlSource,
+    models: keep.models?.length ? keep.models : from.models?.map((m) => ({ ...m })),
+    codexListed: keep.codexListed?.length ? keep.codexListed : from.codexListed ? [...from.codexListed] : undefined,
+    codexKnown: keep.codexKnown?.length ? keep.codexKnown : from.codexKnown ? [...from.codexKnown] : undefined,
+  };
+}
+
+/** 为新导入的配置取一个不与其他 profile 冲突的 Provider 名(重名时追加 -2、-3…)。 */
+export function uniqueProviderName(profiles: GatewayProfile[], want: string, excludeId?: string): string {
+  const base = want.trim() || DEFAULT_PROVIDER_NAME;
+  const taken = new Set(
+    profiles
+      .filter((p) => p.id !== excludeId)
+      .map((p) => p.provider.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let i = 2; i < 1000; i++) {
+    const cand = `${base}-${i}`;
+    if (!taken.has(cand.toLowerCase())) return cand;
+  }
+  return base;
+}

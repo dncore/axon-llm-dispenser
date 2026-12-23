@@ -677,8 +677,8 @@ async function runScenarios(cdp) {
   await evaluate(`document.querySelectorAll('.profile-row')[1].click()`);
   await sleep(250);
   check("选中 profile 后详情表单切换", await evaluate(`document.getElementById('input-base').value === 'https://gw2.example/v1'`));
-  await evaluate(`document.getElementById('btn-test').click()`);
-  check("连接并保存切换当前连接", await waitFor(`document.getElementById('gw-name').textContent === '测试网关 B'`));
+  await evaluate(`document.getElementById('btn-save').click()`);
+  check("保存并验证连接:切换当前连接", await waitFor(`document.getElementById('gw-name').textContent === '测试网关 B'`));
   const cfgProfiles = await evaluate(`(() => { const c = JSON.parse(${F("/mock/home/.config/axon/config.json")}); return { active: c.activeProfileId, n: c.profiles.length }; })()`);
   check("activeProfileId 落盘且 profile 全保留", cfgProfiles.active === "p2" && cfgProfiles.n === 2, JSON.stringify(cfgProfiles));
   await evaluate(`document.getElementById('btn-profile-close').click()`);
@@ -952,7 +952,7 @@ async function runScenarios(cdp) {
     JSON.stringify(endpointTyped),
   );
 
-  await evaluate(`document.getElementById('btn-test').click()`);
+  await evaluate(`document.getElementById('btn-save').click()`);
   check(
     "显示名留空时:顶部显示名回落到 Provider 名",
     await waitFor(`document.getElementById('gw-name').textContent === 'gptgw'`),
@@ -1050,6 +1050,132 @@ async function runScenarios(cdp) {
     "选择 Base URL:来源落盘且 Codex 代理开关恢复显示",
     afterBase.source === "base" && afterBase.proxyHidden === false,
     JSON.stringify(afterBase),
+  );
+
+  // ---- 连接管理:「连接并保存」+「保存」合并为单个「保存」;重复配置提示合并;读取已安装 Agent 配置 ----
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  check("连接管理弹窗打开(3 套配置)", await waitFor(`document.querySelectorAll('.profile-row').length === 3`));
+  const connButtons = await evaluate(`[...document.querySelectorAll('#conn-panel .conn-actions button')].map(b => ({ id: b.id, text: b.textContent }))`);
+  check(
+    "连接管理:合并为单个「保存」按钮(不再有单独的连接并保存)",
+    connButtons.length === 3 && connButtons[0].id === 'btn-save' && connButtons[0].text === '保存' && !connButtons.some(b => b.id === 'btn-test'),
+    JSON.stringify(connButtons),
+  );
+
+  // 新建配置:同 Base URL + 同 API Key(与 p1 测试网关 A 相同,名称/显示名都不同;末尾斜杠也要归一) → 保存时提示重复并合并
+  await evaluate(`document.getElementById('btn-profile-new').click()`);
+  await evaluate(`(() => {
+    document.getElementById('input-provider').value = 'dup-name';
+    document.getElementById('input-display').value = '重复名';
+    document.getElementById('input-base').value = 'https://gw.example/v1/';
+    document.getElementById('input-key').value = 'sk-test';
+    const a = document.getElementById('input-anthropic');
+    a.value = 'https://gw.example/api/anthropic';
+    a.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  await evaluate(`document.getElementById('btn-save').click()`);
+  check(
+    "保存重复配置:弹出合并确认(指出与已有配置「测试网关 A」重复)",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('相同 Base URL 与 API Key') && o.textContent.includes('测试网关 A'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '合并') b.click(); })`);
+  check(
+    "合并重复配置:只保留一条,当前连接切到已有配置并补全端点",
+    await waitFor(`(() => {
+      const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
+      const p = c.profiles.find(x => x.id === c.activeProfileId);
+      return c.profiles.length === 3 && c.activeProfileId === 'p1' && p?.provider === 'axon' && p?.anthropicBaseUrl === 'https://gw.example/api/anthropic' && document.getElementById('gw-name').textContent === '测试网关 A';
+    })()`),
+  );
+
+  // 读取已安装 Agent 配置:Claude 的 anthropic 端点与 Codex 的 base_url 反推端点;重复合并进 p1;新建 gw-b;跳过本机代理地址
+  // 先把 mock 的 Agent 配置重置成已知形态(前面的测试改写过 claude settings / codex config)
+  await evaluate(`(() => {
+    const fs = window.__MOCK__.fs;
+    fs['/mock/home/.claude/settings.json'] = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://gw.example/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'sk-test' } }, null, 2) + '\\n';
+    fs['/mock/home/.codex/config.toml'] = [
+      'model_provider = "gw-b"',
+      '',
+      '[model_providers.gw-b]',
+      'name = "gw-b"',
+      'base_url = "https://old.example/v1"',
+      'wire_api = "responses"',
+      'requires_openai_auth = false',
+      'experimental_bearer_token = "sk-old"',
+      '',
+      '[model_providers.axon]',
+      'name = "axon"',
+      'base_url = "http://localhost:17321/api/v1"',
+      'experimental_bearer_token = "sk-test"',
+    ].join('\\n') + '\\n';
+    return true;
+  })()`);
+  await evaluate(`document.getElementById('btn-profile-import').click()`);
+  check(
+    "读取已安装 Agent 配置:二次确认列出候选(gw-b 与 Claude 的 anthropic 端点)",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('从已安装 Agent 读取到') && o.textContent.includes('gw-b') && o.textContent.includes('https://old.example/v1') && o.textContent.includes('Anthropic 端点') && o.textContent.includes('合并进该配置'); })()`),
+  );
+  await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '导入并保存') b.click(); })`);
+  check("导入后配置列表增加到 4", await waitFor(`document.querySelectorAll('.profile-row').length === 4`));
+  const afterImport = await evaluate(`(() => {
+    const c = JSON.parse(${F("/mock/home/.config/axon/config.json")});
+    const gw = c.profiles.find(x => x.provider === 'gw-b');
+    return {
+      n: c.profiles.length,
+      active: c.activeProfileId,
+      hasProxyUrl: c.profiles.some(p => p.baseUrl.includes('localhost:17')),
+      gw: gw ? { baseUrl: gw.baseUrl, apiKey: gw.apiKey, anthropicBaseUrl: gw.anthropicBaseUrl, chatgptBaseUrl: gw.chatgptBaseUrl, displayName: gw.displayName } : null,
+    };
+  })()`);
+  check(
+    "导入已安装 Agent 配置:新建 gw-b 并反推 Anthropic / ChatGPT 兼容端点,不切换当前连接,跳过本机代理地址",
+    afterImport.n === 4
+      && afterImport.active === "p1"
+      && afterImport.hasProxyUrl === false
+      && afterImport.gw
+      && afterImport.gw.baseUrl === "https://old.example/v1"
+      && afterImport.gw.apiKey === "sk-old"
+      && afterImport.gw.anthropicBaseUrl === "https://old.example/api/anthropic"
+      && afterImport.gw.chatgptBaseUrl === "https://old.example/v1"
+      && afterImport.gw.displayName === "",
+    JSON.stringify(afterImport),
+  );
+  await evaluate(`document.getElementById('btn-profile-close').click()`);
+  await waitFor(`document.getElementById('conn-panel').hidden`);
+
+  // 关闭弹窗放弃未保存的编辑(不再静默保存未验证的配置)
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  await waitFor(`document.querySelectorAll('.profile-row').length === 4`);
+  await evaluate(`document.getElementById('btn-profile-new').click()`);
+  await evaluate(`(() => { document.getElementById('input-provider').value = 'tmp-name'; document.getElementById('input-base').value = 'https://tmp.example/v1'; document.getElementById('input-key').value = 'sk-tmp'; return true; })()`);
+  await evaluate(`document.getElementById('btn-profile-close').click()`);
+  await waitFor(`document.getElementById('conn-panel').hidden`);
+  const afterDiscard = await evaluate(`(() => { const c = JSON.parse(${F("/mock/home/.config/axon/config.json")}); return { n: c.profiles.length, hasTmp: c.profiles.some(p => p.provider === 'tmp-name' || p.baseUrl === 'https://tmp.example/v1') }; })()`);
+  check("关闭弹窗放弃未保存的新建配置(不静默落盘)", afterDiscard.n === 4 && afterDiscard.hasTmp === false, JSON.stringify(afterDiscard));
+
+  // 新建配置后点「保存」:先走接口验证(拉取模型),成功后设为当前并初始化主界面(修复「保存后回到空状态」)
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  await waitFor(`document.querySelectorAll('.profile-row').length === 4`);
+  const fmBefore = await evaluate(`window.__MOCK__.fetchModelsCalls || 0`);
+  await evaluate(`document.getElementById('btn-profile-new').click()`);
+  await evaluate(`(() => {
+    document.getElementById('input-provider').value = 'fresh-gw';
+    document.getElementById('input-base').value = 'https://fresh.example/v1';
+    document.getElementById('input-key').value = 'sk-fresh';
+    return true;
+  })()`);
+  await evaluate(`document.getElementById('btn-save').click()`);
+  check("新建配置保存:触发接口验证(拉取模型)", await waitFor(`(window.__MOCK__.fetchModelsCalls || 0) > ${fmBefore}`));
+  check(
+    "新建配置保存:设为当前连接并落盘",
+    await waitFor(`(() => { const c = JSON.parse(${F("/mock/home/.config/axon/config.json")}); const p = c.profiles.find(x => x.id === c.activeProfileId); return c.profiles.length === 5 && p?.provider === 'fresh-gw' && document.getElementById('gw-name').textContent === 'fresh-gw'; })()`),
+  );
+  await evaluate(`document.getElementById('btn-profile-close').click()`);
+  await waitFor(`document.getElementById('conn-panel').hidden`);
+  check(
+    "保存后关闭弹窗:主界面已初始化(卡片解锁、连接状态成功、模型列表非空)",
+    await evaluate(`!document.querySelector('#mcp-card').classList.contains('locked') && document.getElementById('conn-status').classList.contains('status-ok') && document.getElementById('model-count').textContent !== '0 个模型' && document.getElementById('model-count').textContent !== ''`),
   );
 }
 
