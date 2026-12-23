@@ -191,6 +191,36 @@ fn spawn_brew_streaming(
     Ok(child)
 }
 
+/// 读当前 app bundle 的 Info.plist 版本(brew 升级后 bundle 已被替换为新版时返回新值)。
+#[cfg(target_os = "macos")]
+fn bundle_version() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let mut cur = Some(exe.as_path());
+    let mut app = None;
+    while let Some(p) = cur {
+        if p.extension().map(|e| e == "app").unwrap_or(false) {
+            app = Some(p.to_path_buf());
+            break;
+        }
+        cur = p.parent();
+    }
+    let plist = app?.join("Contents/Info.plist");
+    let out = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw"])
+        .arg(&plist)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_brew_upgrade(app: &tauri::AppHandle) -> Result<(), String> {
     use std::process::Command;
@@ -247,6 +277,17 @@ fn run_brew_upgrade(app: &tauri::AppHandle) -> Result<(), String> {
         format!("等待 brew 升级失败: {e}")
     })?;
     if status.success() {
+        // 防「假成功」:brew 若因 tap 未刷新判定「已是最新」exit 0,bundle 版本仍是旧值 →
+        // 不重启并明确报错,避免再现「确认升级后重启了但版本没变」。
+        let cur = app.package_info().version.to_string();
+        if let Some(v) = bundle_version() {
+            if v == cur {
+                UPGRADING.store(false, Ordering::SeqCst);
+                return Err(format!(
+                    "brew 返回成功但应用版本仍是 {cur}(安装包未更新,可能 Homebrew 索引未刷新);请重试"
+                ));
+            }
+        }
         // bundle 已被替换为新版:重启即新二进制(进程内旧代码到此为止)。
         app.restart();
     }
