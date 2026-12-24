@@ -386,26 +386,20 @@ body {
 .model-row:hover .model-row-del, .model-row-del:focus-visible { opacity: 1; }
 .model-row-del:hover { color: var(--danger); background: var(--danger-soft); }
 
-/* 选中 Agent:左侧顶部的配置状态(同状态弹窗)+ 模型编辑器。
-   面板本身不滚动:状态区独立滚动,「添加模型」工具条始终钉在模型列表顶部。 */
-.agent-panel {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 62%;
-  display: flex;
-  flex-direction: column;
-  margin-top: 4px;
-  padding-right: 4px;
-}
+/* Agent 配置详情弹窗:配置状态(同状态弹窗)+ 已配置模型编辑器。
+   状态区独立滚动,「添加模型」工具条钉在模型列表顶部。 */
+.agent-detail-modal { width: min(640px, 100%); }
+.agent-detail-body { min-height: 0; display: flex; flex-direction: column; }
+.agent-detail { display: flex; flex-direction: column; min-height: 0; }
 .agent-panel-inner { display: flex; flex-direction: column; min-height: 0; }
-.agent-status { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-gutter: stable; }
+.agent-status { flex: 0 1 auto; min-height: 0; max-height: 36vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-gutter: stable; }
 .agent-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
 .agent-panel-title { font-size: 12px; font-weight: 600; color: var(--text-2); }
 .agent-panel-refresh { min-height: 22px; padding: 0 6px; font-size: 11px; white-space: nowrap; }
-.agent-panel .status-summary { padding: 0; gap: 3px; background: none; border-radius: 0; }
-.agent-panel .status-badge { margin-bottom: 2px; }
-.agent-panel .status-rows { gap: 0; }
-.agent-panel .status-row { grid-template-columns: fit-content(42%) minmax(0, 1fr); gap: 8px; padding: 3px 6px; }
+.agent-detail .status-summary { padding: 0; gap: 3px; background: none; border-radius: 0; }
+.agent-detail .status-badge { margin-bottom: 2px; }
+.agent-detail .status-rows { gap: 0; }
+.agent-detail .status-row { grid-template-columns: fit-content(42%) minmax(0, 1fr); gap: 8px; padding: 3px 6px; }
 .agent-status-detail { font-size: 12px; }
 .agent-status-detail > summary { color: var(--muted); cursor: pointer; font-size: 11px; padding: 2px 0; }
 .agent-status-detail .status-rows { margin-top: 4px; }
@@ -422,6 +416,8 @@ body {
 .agent-models-tools { display: flex; align-items: center; gap: 4px; }
 .agent-models-tools .model-add-input { flex: 1; min-width: 0; height: 26px; font-size: 12px; }
 .agent-models-tools .btn { min-height: 26px; padding: 0 8px; font-size: 11px; white-space: nowrap; }
+/* 详情弹窗里的已配置模型列表:限高滚动 */
+.agent-detail-models { max-height: 40vh; min-height: 120px; margin-top: 8px; }
 
 .row { display: flex; align-items: center; gap: 10px; }
 .hint { color: var(--muted); font-size: 12px; }
@@ -509,6 +505,27 @@ body {
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-row-title { font-size: 12px; font-weight: 500; color: var(--text-2); }
 .settings-row-sub { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 2px; }
+.settings-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+.settings-action:hover { background: var(--surface-hover); }
+.settings-action:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.settings-action-text { display: flex; flex-direction: column; }
+.settings-action-go { font-size: 11px; color: var(--accent); flex-shrink: 0; }
+.settings-sep { height: 1px; background: var(--border-soft); margin: 2px 0; }
 .app-update-chip { display: inline-flex; align-items: center; gap: 6px; }
 .proxy-title { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .proxy-port {
@@ -838,60 +855,29 @@ button:focus:not(:focus-visible) { outline: none; }
 .log-error { color: var(--danger); }
 .log-info { color: var(--text-2); }
 
-/* 底部日志面板:右列内、工具卡片下方;默认约 3 行,上边缘可拖拽调高。
-   卡片本身不画底/不画边——视觉上只保留日志区,顶部手柄与页面同底 */
-.footer {
-  flex-shrink: 0;
-  height: 128px; /* 兜底默认值,启动时由 JS 按实际行高重算;拖拽/展开时由 JS 覆盖 */
-  display: flex;
-  flex-direction: column;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  padding: 0;
-  overflow: hidden;
+/* 日志弹窗:右上角设置菜单「运行日志」打开;节点平时在 #log-host(hidden) 里 */
+.log-host[hidden] { display: none; }
+.log-modal { width: min(760px, 92vw); max-width: none; display: flex; flex-direction: column; }
+.log-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.log-modal-head h3 { margin: 0; }
+/* 日志视图切换在弹窗标题行右侧(原来绝对定位在手柄上) */
+.log-modal-head .log-view { position: static; transform: none; right: auto; top: auto; }
+.log-modal .output {
+  flex: 0 0 auto;
+  height: min(56vh, 480px);
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
 }
-.footer-handle {
-  position: relative; /* 右上角「普通/原始」切换绝对定位在里面 */
-  flex-shrink: 0;
-  height: 24px;
-  cursor: ns-resize;
-  display: flex;
-  align-items: center;
-  justify-content: center; /* chevron 按钮居中,两侧仍是拖拽区 */
-  background: transparent;
+.log-modal .output.raw {
+  background: #1c1b19;
+  color: #e9e6e1;
 }
-/* MCP 卡片与日志面板之间不留缝(.col 的 16px gap 用负外边距抵掉):
-   日志面板无底无边,和上面的卡片贴在一起看才是一块 */
-#footer { margin-top: -16px; }
-
-/* 日志区:整张卡片唯一的视觉层,四边贴到列宽。
-   普通视图用白底——页面是暖灰,白底不用边框也能看出边界 */
-.footer .output {
-  margin: 0;
-  padding: 6px 10px;
-  border: none;
-  border-radius: var(--radius);
-  background: var(--card);
-}
-body.footer-dragging { user-select: none; cursor: ns-resize; }
-/* 把手上的展开/收起按钮:无边框小 chevron */
-.btn-expand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: none;
-  color: var(--muted);
-  cursor: pointer;
-  border-radius: 6px;
-  flex-shrink: 0;
-}
-.btn-expand:hover { background: var(--surface-hover); color: var(--text); }
-.btn-expand .btn-icon { width: 12px; height: 12px; }
-
+.log-modal .output.raw .log-block { border-bottom-color: rgba(255, 255, 255, 0.12); }
+.log-modal .output.raw .log-info { color: #e9e6e1; }
+.log-modal .output.raw .log-error { color: #ff9d90; }
+.log-modal .output.raw .log-empty { color: #a09a92; }
 
 /* 还原弹窗 */
 .modal-overlay {
@@ -1164,6 +1150,9 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
   word-break: break-all;
 }
 .confirm-text { margin: 0 0 14px; line-height: 1.6; white-space: pre-line; }
+.confirm-title { margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--text-2); line-height: 1.5; }
+.confirm-list { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.55; color: var(--text-2); }
+.confirm-note { margin: 0 0 14px; font-size: 11px; line-height: 1.5; color: var(--muted); white-space: pre-line; word-break: break-all; }
 .modal-result { padding: 22px 12px; text-align: center; color: var(--text-2); font-weight: 600; }
 
 /* Claude 角色映射 */
@@ -1215,10 +1204,23 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
   font-family: var(--font-sans);
 }
 /* tooltip 内说明行:真实图标 + 文字;按钮说明行用按钮文案当标签 */
+.tip-sections { display: flex; flex-direction: column; gap: 10px; }
+.tip-sec { display: flex; flex-direction: column; gap: 2px; }
+.tip-sec-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--tooltip-key);
+  opacity: 0.85;
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 2px;
+}
 .tip-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .tip-row .btn-icon { width: 12px; height: 12px; flex-shrink: 0; color: var(--tooltip-key); }
 .tip-key { color: var(--tooltip-key); font-weight: 600; min-width: 26px; }
-.tip-note { color: var(--tooltip-note); padding: 2px 0; }
+.tip-key-wide { min-width: 96px; flex-shrink: 0; }
+.tip-note { color: var(--tooltip-note); padding: 2px 0; line-height: 1.5; }
 
 .claude-preview { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); font-weight: 600; white-space: nowrap; width: 52px; text-align: right; }
 
@@ -1606,12 +1608,3 @@ body.footer-dragging { user-select: none; cursor: ns-resize; }
 .log-block.tone-error .log-normal-title { color: var(--danger); }
 .log-block.tone-warn .log-normal-title { color: var(--warn-ink); }
 
-/* 原始视图:终端黑底白字(排错用),仍然是完整原文 */
-.footer .output.raw {
-  background: #1c1b19;
-  color: #e9e6e1;
-}
-.footer .output.raw .log-block { border-bottom-color: rgba(255, 255, 255, 0.12); }
-.footer .output.raw .log-info { color: #e9e6e1; }
-.footer .output.raw .log-error { color: #ff9d90; }
-.footer .output.raw .log-empty { color: #a09a92; }

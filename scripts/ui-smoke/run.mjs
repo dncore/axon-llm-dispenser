@@ -277,34 +277,21 @@ async function runScenarios(cdp) {
   // 启动:自动拉取模型 + Doubao 过滤
   check("启动:自动拉取网关模型并过滤 doubao", await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型'`), await evaluate(`document.getElementById('model-count')?.textContent`));
   check(
-    "日志面板:启动后默认收起为一行状态条(启动自动拉取不算用户操作)",
-    await waitFor(`document.getElementById('footer')?.dataset.collapsed === '1'`),
+    "底部日志面板已移除:节点在 hidden host 里,主界面不再常驻",
+    await evaluate(`!document.getElementById('footer') && !!document.getElementById('log-host') && document.getElementById('log-host').hidden === true && !!document.getElementById('output')`),
   );
 
-  // 左侧模型列表跟随右侧 Agent 选择;点空白/重新拉取还原全量
+  // 右侧 Agent 行点击无动作:左侧始终是网关模型列表(配置详情改在「详情」弹窗里)
   await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);
+  await sleep(250);
   check(
-    "选中 Claude:左侧切换为该 Agent 已配置的模型",
-    await waitFor(`document.getElementById('model-count')?.textContent === '1 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表 · Claude Code'`),
-  );
-  check(
-    "Claude 模型带角色标注",
-    await evaluate(`[...document.querySelectorAll('#models-list .model-row-note')].some((n) => n.textContent.includes('主模型'))`),
-  );
-  await evaluate(`document.getElementById('output').click()`);
-  check(
-    "点空白处还原全量模型",
-    await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表'`),
-  );
-  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
-  check(
-    "选中 Codex:只列正在生效的模型(隐藏项不展示)",
-    await waitFor(`document.querySelectorAll('#models-list .model-row').length === 12 && ![...document.querySelectorAll('#models-list .model-row-note')].some((n) => n.textContent === '隐藏')`),
+    "点右侧 Agent 行无动作:左侧仍是全量模型列表",
+    await evaluate(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表' && document.querySelectorAll('#models-list .model-row').length === 15`),
   );
   await shot("main.png");
   await evaluate(`document.getElementById('btn-fetch').click()`);
   check(
-    "重新拉取还原全量模型",
+    "重新拉取仍是全量模型",
     await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表'`),
   );
 
@@ -323,12 +310,18 @@ async function runScenarios(cdp) {
     await waitFor(`document.querySelectorAll('#models-list .model-row').length === 15 && document.getElementById('model-count').textContent === '15 个模型'`),
   );
 
-  await evaluate(`document.querySelector('#tool-pi .tool-name').click()`);
+  // 详情弹窗:点每个 Agent 的「详情」打开配置详情(状态 + 已配置模型);Pi 按 baseUrl 识别 provider
+  await evaluate(`document.getElementById('btn-pi-detail').click()`);
   check(
-    "Pi:按 baseUrl 识别 pi-agent-dispenser 的 provider(名字不同也算已接入)",
-    await waitFor(`document.querySelector('#agent-panel .status-badge')?.textContent === '已接入当前网关'`),
+    "详情弹窗:Pi 按 baseUrl 识别 pi-agent-dispenser 的 provider(名字不同也算已接入)",
+    await waitFor(`document.querySelector('.agent-detail-modal .status-badge')?.textContent === '已接入当前网关'`),
   );
-  await evaluate(`document.getElementById('output').click()`);
+  check(
+    "详情弹窗:有已配置模型区(Pi 为插件托管时显示说明)",
+    await waitFor(`(() => { const m = document.querySelector('.agent-detail-modal'); return !!m && !!m.querySelector('#agent-detail-models') && (m.querySelectorAll('#agent-detail-models .model-row').length > 0 || !!m.querySelector('.agent-locked-note')); })()`),
+  );
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check("ESC 关闭详情弹窗", await waitFor(`!document.querySelector('.agent-detail-modal')`));
 
   // 布局(窗口 1280x920,同 tauri.conf.json):文字按钮不与工具名折行、不溢出卡片
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
@@ -353,13 +346,21 @@ async function runScenarios(cdp) {
       const inline = [...g.querySelectorAll('.btn')].filter((b) => !b.classList.contains('btn-more')).map((b) => b.textContent.trim());
       const menu = document.getElementById('menu-codex');
       const labels = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim());
-      return inline.length === 1 && inline[0] === '配置' && labels.includes('同步模型列表') && labels.includes('查看配置状态') && labels.includes('编辑配置文件') && labels.includes('选择可见模型');
+      return inline.length === 1 && inline[0] === '配置' && labels.includes('详情') && labels.includes('同步模型列表') && labels.includes('编辑配置文件') && labels.includes('选择可见模型');
     })()`),
   );
   check(
     "工具行:状态小标签反映配置一致性(检测完成后不是「检测中」)",
     await waitFor(`(() => { const p = document.getElementById('tool-status-codex'); return !!p && p.textContent !== '检测中' && (p.classList.contains('ok') || p.classList.contains('stale') || p.classList.contains('missing') || p.classList.contains('official')); })()`),
   );
+  // 「?」悬浮说明分节展示(标题 + 短行,不再是一整段罗列)
+  await evaluate(`(() => { const t = document.querySelector('.tools-title-right .help-tip'); t.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true })); return true; })()`);
+  check(
+    "工具说明悬浮窗:分节展示(≥3 个小节标题 + 要点行)",
+    await waitFor(`(() => { const p = document.querySelector('.tip-popup'); return !!p && p.querySelectorAll('.tip-sec-title').length >= 3 && p.textContent.includes('已接入') && p.textContent.includes('待更新'); })()`),
+  );
+  if (SHOT_DIR) await shot("tools-tip.png");
+  await evaluate(`document.querySelector('.tools-title-right .help-tip').dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))`);
   await evaluate(`document.getElementById('btn-reasonix-more').click()`);
   check(
     "Reasonix「生成」收进更多菜单",
@@ -439,14 +440,14 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await sleep(300);
   check("ESC 关闭且不写盘", (await evaluate(`!document.querySelector('.picker-row')`)) && (await evaluate(`window.__MOCK__.writes.length`)) === writesBeforeEsc);
-  await evaluate(`document.getElementById('btn-codex-status').click()`);
+  await evaluate(`document.getElementById('btn-codex-detail').click()`);
   check(
-    "状态改为弹窗展示(字段化,不再刷底部终端)",
-    await waitFor(`[...document.querySelectorAll('.status-modal .status-row-val')].some(e => e.textContent.includes('15 条'))`),
+    "详情弹窗:配置状态字段化展示(含状态行)",
+    await waitFor(`[...document.querySelectorAll('.agent-detail-modal .status-row-val')].some(e => e.textContent.includes('条'))`),
   );
-  check("状态弹窗带结论与原始输出", await evaluate(`!!document.querySelector('.status-modal .status-badge') && !!document.querySelector('.status-modal .status-raw pre')`));
+  check("详情弹窗:带结论徽标与原始输出折叠", await evaluate(`!!document.querySelector('.agent-detail-modal .status-badge') && !!document.querySelector('.agent-detail-modal details.status-raw pre')`));
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-  check("ESC 关闭状态弹窗", await waitFor(`!document.querySelector('.status-modal')`));
+  check("ESC 关闭详情弹窗", await waitFor(`!document.querySelector('.agent-detail-modal')`));
 
   // 不超上限:刷新不打扰
   const writesBeforeRefresh = await evaluate(`window.__MOCK__.writes.length`);
@@ -573,9 +574,10 @@ async function runScenarios(cdp) {
   await evaluate(`document.getElementById('btn-restart-client').click()`);
   check("点击立即重启:调用桌面客户端重启命令", await waitFor(`window.__MOCK__.restarts.length === 1`));
   check("重启成功后弹窗关闭且无待重启角标", await waitFor(`!document.querySelector('.restart-modal') && document.getElementById('codex-restart-badge').style.display === 'none'`));
-  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
-  check("官方账号状态:左侧状态徽标显示官方账号", await waitFor(`document.querySelector('#agent-panel .status-badge')?.textContent === '官方账号'`));
-  await evaluate(`document.getElementById('output').click()`);
+  await evaluate(`document.getElementById('btn-codex-detail').click()`);
+  check("官方账号状态:详情弹窗徽标显示官方账号", await waitFor(`document.querySelector('.agent-detail-modal .status-badge')?.textContent === '官方账号'`));
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await waitFor(`!document.querySelector('.agent-detail-modal')`);
 
   await evaluate(`document.querySelector('#codex-account-seg .seg-item[data-mode="custom"]').click()`);
   check("切回自建网关:弹窗只说明官方登录保留", await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.querySelector('h3')?.textContent === '切换到自建网关' && o.textContent.includes('官方登录') && o.textContent.includes('保留，无需重新登录'); })()`));
@@ -607,7 +609,7 @@ async function runScenarios(cdp) {
   );
   await evaluate(`(() => { const c = document.getElementById('chk-codex-proxy'); c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   check("关闭 Codex 代理需二次确认", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('关闭 Codex 转换代理'))`));
-  await evaluate(CLICK_MODAL_BTN("确认"));
+  await evaluate(CLICK_MODAL_BTN("关闭"));
   check(
     "Codex 代理关闭:base_url 自动改回网关",
     await waitFor(`(() => { const t = ${F("/mock/home/.codex/config.toml")}; return t.includes('base_url = "https://gw.example/v1"') && !t.includes('localhost:17321'); })()`),
@@ -647,7 +649,7 @@ async function runScenarios(cdp) {
   await evaluate(`[...document.querySelectorAll('.modal-footer button')].find(b => b.textContent === '清理自动备份').click()`);
   check(
     "清理确认框:只算超额自动备份",
-    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('将删除 ${autosBefore - 10} 个自动备份'); })()`),
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('删除 ${autosBefore - 10} 个自动备份'); })()`),
     `autosBefore=${autosBefore}`,
   );
   await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach(b => { if (b.textContent === '删除') b.click(); })`);
@@ -717,58 +719,63 @@ async function runScenarios(cdp) {
   await evaluate(`document.getElementById('btn-profile-close').click()`);
   check("关闭后表单回到 hidden host", await waitFor(`document.getElementById('conn-panel').hidden && document.getElementById('conn-panel').parentElement.id === 'conn-host'`));
 
-  // ---- 选中 Agent:左侧顶部配置状态 + 已配置模型增删改(删除/保存二次确认) ----
-  await evaluate(`document.querySelector('#tool-codex .tool-name').click()`);
+  // ---- 「详情」弹窗:配置状态 + 已配置模型增删改(删除/保存二次确认) ----
+  await evaluate(`document.getElementById('btn-codex-detail').click()`);
   check(
-    "选中 Agent:左侧顶部显示配置状态(结论 + 端点,详细字段折叠)",
+    "详情弹窗:显示配置状态(结论 + 端点,详细字段折叠)",
     await waitFor(`(() => {
-      const p = document.getElementById('agent-panel');
-      if (!p || p.hidden) return false;
-      const t = p.textContent;
-      const detail = p.querySelector('details.agent-status-detail');
-      return !!p.querySelector('.status-badge') && !!detail && !!detail.querySelector('.status-rows') && !detail.open && t.includes('配置状态') && t.includes('接口');
+      const m = document.querySelector('.agent-detail-modal');
+      if (!m) return false;
+      const detail = m.querySelector('details.agent-status-detail');
+      const t = m.textContent;
+      return !!m.querySelector('.status-badge') && !!detail && !!detail.querySelector('.status-rows') && !detail.open && t.includes('配置状态') && t.includes('接口');
     })()`),
   );
-  check("状态区有分割线与固定的模型工具条", await evaluate(`!!document.querySelector('#agent-panel .agent-divider') && !!document.querySelector('#agent-panel .agent-models-head')`));
-  await evaluate(`document.querySelector('#agent-panel details.agent-status-detail > summary').click()`);
-  check("详细状态可展开", await evaluate(`document.querySelector('#agent-panel details.agent-status-detail')?.open === true`));
-  await evaluate(`document.querySelector('#agent-panel details.agent-status-detail > summary').click()`);
+  check("详情弹窗:状态区有分割线与模型工具条", await evaluate(`!!document.querySelector('.agent-detail-modal .agent-divider') && !!document.querySelector('.agent-detail-modal .agent-models-head')`));
+  await evaluate(`document.querySelector('.agent-detail-modal details.agent-status-detail > summary').click()`);
+  check("详细状态可展开", await evaluate(`document.querySelector('.agent-detail-modal details.agent-status-detail')?.open === true`));
+  await evaluate(`document.querySelector('.agent-detail-modal details.agent-status-detail > summary').click()`);
   check(
-    "模型工具条固定在列表上方(不在滚动容器内)",
+    "模型工具条固定在详情弹窗的模型列表上方(不在滚动容器内)",
     await evaluate(`(() => {
-      const h = document.querySelector('.agent-models-head');
-      const l = document.getElementById('models-list');
+      const h = document.querySelector('.agent-detail-modal .agent-models-head');
+      const l = document.getElementById('agent-detail-models');
       return !!h && !!l && !l.contains(h) && (h.compareDocumentPosition(l) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
     })()`),
   );
-  const focusedRowsBefore = await evaluate(`document.querySelectorAll('#models-list .model-row').length`);
+  if (SHOT_DIR) await shot("agent-detail.png");
+  const detailRowsBefore = await evaluate(`document.querySelectorAll('#agent-detail-models .model-row').length`);
   await evaluate(`(() => {
     const i = document.querySelector('.model-add-input'); i.value = 'smoke-added-model';
     [...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '添加').click();
     return true;
   })()`);
   const addState = await evaluate(`(() => ({
-    rows: document.querySelectorAll('#models-list .model-row').length,
+    rows: document.querySelectorAll('#agent-detail-models .model-row').length,
     tools: !!document.querySelector('.agent-models-tools'),
-    panel: document.getElementById('agent-panel')?.textContent.slice(0, 160),
+    modal: !!document.querySelector('.agent-detail-modal'),
     fsHas: ${F("/mock/home/.codex/models.json")}.includes('smoke-added-model'),
   }))()`);
   check(
     "模型:添加进入草稿(未写盘)",
-    addState.rows === focusedRowsBefore + 1 && !addState.fsHas,
-    JSON.stringify({ focusedRowsBefore, ...addState }),
+    addState.rows === detailRowsBefore + 1 && !addState.fsHas,
+    JSON.stringify({ detailRowsBefore, ...addState }),
   );
   await evaluate(`[...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '保存').click()`);
   check(
     "模型:保存前二次确认",
     await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o && o.textContent.includes('保存 Codex 的模型列表'); })()`),
   );
+  check(
+    "确认弹窗结构化:标题 + 要点列表",
+    await evaluate(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); return !!o.querySelector('.confirm-title') && o.querySelectorAll('.confirm-list li').length > 0; })()`),
+  );
   await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '保存') b.click(); })`);
   check("模型:确认后写入配置", await waitFor(`${F("/mock/home/.codex/models.json")}.includes('smoke-added-model')`));
-  // Codex 有可见上限:新条目可能以 visibility=hide 写入(不在左侧列表),删一条可见模型来验证删除/保存
-  const delId = await evaluate(`document.querySelector('#models-list .model-row-id')?.textContent`);
+  // Codex 有可见上限:新条目可能以 visibility=hide 写入(不在详情列表),删一条可见模型来验证删除/保存
+  const delId = await evaluate(`document.querySelector('#agent-detail-models .model-row-id')?.textContent`);
   await evaluate(`(() => {
-    const r = [...document.querySelectorAll('#models-list .model-row')].find((x) => x.querySelector('.model-row-id')?.textContent === ${JSON.stringify(delId)});
+    const r = [...document.querySelectorAll('#agent-detail-models .model-row')].find((x) => x.querySelector('.model-row-id')?.textContent === ${JSON.stringify(delId)});
     r.querySelector('.model-row-del').click();
     return true;
   })()`);
@@ -779,7 +786,7 @@ async function runScenarios(cdp) {
   await evaluate(`[...document.querySelectorAll('.modal-overlay')].pop().querySelectorAll('.modal-footer button').forEach((b) => { if (b.textContent === '移除') b.click(); })`);
   check(
     "模型:删除只改草稿",
-    (await evaluate(`![...document.querySelectorAll('#models-list .model-row-id')].some((x) => x.textContent === ${JSON.stringify(delId)})`)) &&
+    (await evaluate(`![...document.querySelectorAll('#agent-detail-models .model-row-id')].some((x) => x.textContent === ${JSON.stringify(delId)})`)) &&
       (await evaluate(`${F("/mock/home/.codex/models.json")}.includes(${JSON.stringify(delId)})`)),
   );
   await evaluate(`[...document.querySelectorAll('.agent-models-tools .btn')].find((b) => b.textContent === '保存').click()`);
@@ -789,6 +796,12 @@ async function runScenarios(cdp) {
     "模型:再次保存后从配置移除",
     await waitFor(`(() => { const c = JSON.parse(${F("/mock/home/.codex/models.json")}); return !c.models.some((m) => m.slug === ${JSON.stringify(delId)}); })()`),
   );
+  // 详情弹窗底部「编辑配置文件」:关闭详情、打开配置文件编辑器
+  await evaluate(`[...document.querySelectorAll('.agent-detail-modal .modal-footer button')].find((b) => b.textContent === '编辑配置文件')?.click()`);
+  check("详情弹窗「编辑配置文件」打开配置文件编辑器", await waitFor(`!!document.querySelector('.cfg-editor-modal')`));
+  await evaluate(`[...document.querySelectorAll('.cfg-editor-modal .modal-footer button')].find((b) => b.textContent === '关闭')?.click()`);
+  await waitFor(`!document.querySelector('.cfg-editor-modal')`);
+  check("打开编辑器后详情弹窗已关闭", await evaluate(`!document.querySelector('.agent-detail-modal')`));
 
   // ---- MCP 工具:内置搜索服务(无需 npm/Node)+ 写入/移除 + 悬停说明 ----
   check("MCP 卡片:列出 10 个可写入的客户端", await waitFor(`document.querySelectorAll('#mcp-agents .mcp-chip').length === 10`));
@@ -872,12 +885,13 @@ async function runScenarios(cdp) {
 
   // ---- Claude settings.json 非严格 JSON:客户端会整份跳过,状态里必须说清楚 ----
   await evaluate(`(() => { window.__MOCK__.fs['/mock/home/.claude/settings.json'] = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://localhost:17322', ANTHROPIC_AUTH_TOKEN: 'sk-test' } }).replace(/}$/, ',\\n}'); return true; })()`);
-  await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);
+  await evaluate(`document.getElementById('btn-claude-detail').click()`);
   check(
-    "Claude:settings.json 含尾逗号时状态里提示「整份跳过」",
-    await waitFor(`(() => { const p = document.getElementById('agent-panel'); return !!p && p.textContent.includes('整份跳过') && !!p.querySelector('.status-summary-warn'); })()`),
+    "Claude:settings.json 含尾逗号时详情弹窗里提示「整份跳过」",
+    await waitFor(`(() => { const p = document.querySelector('.agent-detail-modal'); return !!p && p.textContent.includes('整份跳过') && !!p.querySelector('.status-summary-warn'); })()`),
   );
-  await evaluate(`document.getElementById('output').click()`);
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await waitFor(`!document.querySelector('.agent-detail-modal')`);
 
   // ---- 日志视图:普通(人话)/ 原始(终端),选择落盘 ----
   await evaluate(`document.querySelectorAll('#log-view .log-view-btn')[0].click()`);
@@ -902,20 +916,24 @@ async function runScenarios(cdp) {
   );
   check("日志视图:选择落盘(raw)", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).logView === 'raw'`));
 
-  // ---- 日志面板:操作日志自动展开后为 3 行;chevron 展开到半屏 / 再点收起为一行;之后有操作日志再自动展开 ----
-  const footerState = await evaluate(`(() => { const f = document.getElementById('footer'); return { h: f.offsetHeight, collapsed: f.dataset.collapsed }; })()`);
-  check("日志面板:有操作日志后处于展开态(3 行)", footerState.collapsed === "0" && footerState.h > 100, JSON.stringify(footerState));
-  await evaluate(`document.getElementById('btn-expand-log').click()`);
-  check("日志面板:chevron 展开到半屏", await waitFor(`document.getElementById('footer').offsetHeight > ${footerState.h + 60}`));
-  await evaluate(`document.getElementById('btn-expand-log').click()`);
+  // ---- 运行日志弹窗:设置菜单「运行日志」打开;节点从 hidden host 移入弹窗,关闭时移回 ----
   check(
-    "日志面板:再点收起为一行",
-    await waitFor(`document.getElementById('footer').dataset.collapsed === '1' && document.getElementById('footer').offsetHeight < 100`),
+    "运行日志:关闭状态下节点在 hidden host(主界面不常驻)",
+    await evaluate(`!document.querySelector('.log-modal') && document.getElementById('log-host').hidden === true && document.getElementById('output').parentElement.id === 'log-host'`),
   );
-  await evaluate(`document.getElementById('btn-fetch').click()`);
+  await evaluate(`document.getElementById('btn-settings').click()`);
+  await waitFor(`document.getElementById('settings-pop').classList.contains('open')`);
+  await evaluate(`document.getElementById('btn-open-log').click()`);
   check(
-    "日志面板:有操作日志进来时自动展开",
-    await waitFor(`document.getElementById('footer').dataset.collapsed === '0' && document.getElementById('footer').offsetHeight >= ${footerState.h - 5}`),
+    "运行日志弹窗:点设置菜单「运行日志」打开,日志节点移入弹窗",
+    await waitFor(`(() => { const m = document.querySelector('.log-modal'); return !!m && m.contains(document.getElementById('output')) && m.contains(document.getElementById('log-view')) && document.querySelectorAll('.log-modal #output .log-block').length > 0; })()`),
+  );
+  check("运行日志弹窗:设置菜单打开日志后自动收起", await evaluate(`!document.getElementById('settings-pop').classList.contains('open')`));
+  if (SHOT_DIR) await shot("log-modal.png");
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  check(
+    "ESC 关闭运行日志弹窗:节点移回 hidden host,日志内容保留",
+    await waitFor(`!document.querySelector('.log-modal') && document.getElementById('output').parentElement.id === 'log-host' && document.getElementById('log-host').hidden === true && document.querySelectorAll('#output .log-block').length > 0`),
   );
 
   // ---- 右上角设置菜单:调试开关从 header 收进设置弹层 ----

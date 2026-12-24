@@ -52,7 +52,6 @@ type AgentConfigCheck = Awaited<ReturnType<typeof flows.detectAgentConfig>>;
 let focusedAgent: FocusedAgent | null = null;
 let focusedModels: AgentModel[] = []; // 从配置读到的原始条目(取 note、判断是否改动)
 let focusedDraft: string[] = []; // 编辑草稿:增删改后点「保存」才写盘
-let focusedSource = "";
 let focusedEditable = false;
 let focusedReason = "";
 let focusedLoading = false;
@@ -130,10 +129,6 @@ function renderLogAll(): void {
 function log(lines: string[], kind: "info" | "error" = "info"): void {
   const entry: LogEntry = { kind, lines };
   logEntries.unshift(entry);
-  if (footerCollapsed && (logAutoExpand || kind === "error")) {
-    footerCollapsed = false; // 有操作日志进来:自动展开到 3 行
-    setFooterHeight(FOOTER_MIN);
-  }
   const out = $("output");
   out.querySelector(".log-empty")?.remove(); // 有日志后隐藏空提示
   const el = renderLogEntry(entry);
@@ -157,6 +152,11 @@ async function setLogView(view: "normal" | "raw"): Promise<void> {
 function notify(msg: string, kind: "info" | "error" = "info"): void {
   log([msg], kind);
   showToast(msg, kind);
+}
+
+/** 写配置类操作的结果提示:关键结果用 toast,详细过程行进「运行日志」弹窗。 */
+function notifyApplied(label: string, r: { changes: string[] }): void {
+  notify(r.changes.length > 0 ? `${label}: 已写入配置` : `${label}: 配置无变化`, "info");
 }
 
 /** 顶部 banner toast:成功(绿)/失败(红),自动消失。 */
@@ -229,8 +229,6 @@ function build(): void {
         autocomplete: "off",
       }),
     ]),
-    // 选中 Agent 时:配置状态(与状态弹窗同内容)+ 已配置模型编辑器
-    h("div", { id: "agent-panel", class: "agent-panel", hidden: "hidden" }, []),
     h("div", { id: "models-list", class: "models-list" }, [h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"])]),
     h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
@@ -250,22 +248,22 @@ function build(): void {
       ]),
     ]),
     h("div", { class: "card-body" }, [
-      toolCard("claude", "Claude Code", ["config", "status", "restore"], claudeProxySwitch()),
+      toolCard("claude", "Claude Code", ["config", "detail", "restore"], claudeProxySwitch()),
       toolCard(
         "codex",
         "Codex",
-        ["config", "refresh", "models", "status", "restore"],
+        ["config", "detail", "refresh", "models", "restore"],
         h("div", { class: "tool-extra" }, [codexAccountToggle(), codexProxySwitch()]),
       ),
-      toolCard("dsh", "DeepSeek Harness (dsh)", ["config", "refresh", "status", "restore"]),
-      toolCard("pi", "Pi agent", ["config", "status", "restore"]),
-      toolCard("omp", "Oh My Pi", ["config", "refresh", "status", "restore"]),
-      toolCard("reasonix", "Reasonix", ["config", "refresh", "status", "token", "authoff", "restore"]),
-      toolCard("opencode", "OpenCode", ["config", "refresh", "status", "restore"]),
-      toolCard("grok", "Grok", ["config", "refresh", "status", "restore"]),
-      toolCard("workbuddy", "WorkBuddy", ["config", "refresh", "status", "restore"]),
-      toolCard("codebuddy", "CodeBuddy", ["config", "refresh", "status", "restore"]),
-      toolCard("hermes", "Hermes", ["config", "refresh", "status", "restore"]),
+      toolCard("dsh", "DeepSeek Harness (dsh)", ["config", "detail", "refresh", "restore"]),
+      toolCard("pi", "Pi agent", ["config", "detail", "restore"]),
+      toolCard("omp", "Oh My Pi", ["config", "detail", "refresh", "restore"]),
+      toolCard("reasonix", "Reasonix", ["config", "detail", "refresh", "token", "authoff", "restore"]),
+      toolCard("opencode", "OpenCode", ["config", "detail", "refresh", "restore"]),
+      toolCard("grok", "Grok", ["config", "detail", "refresh", "restore"]),
+      toolCard("workbuddy", "WorkBuddy", ["config", "detail", "refresh", "restore"]),
+      toolCard("codebuddy", "CodeBuddy", ["config", "detail", "refresh", "restore"]),
+      toolCard("hermes", "Hermes", ["config", "detail", "refresh", "restore"]),
     ]),
     h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
@@ -293,24 +291,19 @@ function build(): void {
 
     h("div", { id: "conn-host", class: "conn-host", hidden: "hidden" }, [connPanel]),
 
-    // 主界面:左列模型列表一到底部;右列工具接入在上、终端输出在下
+    // 主界面:左列模型列表一到底部;右列工具接入 + MCP 卡片
     h("main", { class: "main" }, [
       h("div", { class: "col col-models" }, [modelsCard]),
-      h("div", { class: "col col-right" }, [
-        toolsCard,
-        mcpCard(),
-        h("footer", { id: "footer", class: "footer" }, [
-          h("div", { id: "footer-handle", class: "footer-handle", title: "拖拽调整高度" }, [
-            h("button", { id: "btn-expand-log", class: "btn-expand", type: "button", title: "展开日志面板" }, [icon("chevron-up")]),
-            h("div", { class: "log-view", id: "log-view", role: "group", "aria-label": "日志显示格式" }, [
-              h("button", { class: "log-view-btn", type: "button", "data-view": "normal", title: "普通:把日志翻译成看得懂的文字" }, ["普通"]),
-              h("button", { class: "log-view-btn", type: "button", "data-view": "raw", title: "原始:完整技术日志(排错用)" }, ["原始"]),
-            ]),
-          ]),
-          h("div", { id: "output", class: "output" }, [
-            h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]),
-          ]),
-        ]),
+      h("div", { class: "col col-right" }, [toolsCard, mcpCard()]),
+    ]),
+    // 运行日志不常驻界面:平时放在 hidden host 里,右上角设置菜单「运行日志」打开弹窗时移入
+    h("div", { id: "log-host", class: "log-host", hidden: "hidden" }, [
+      h("div", { class: "log-view", id: "log-view", role: "group", "aria-label": "日志显示格式" }, [
+        h("button", { class: "log-view-btn", type: "button", "data-view": "normal", title: "普通:把日志翻译成看得懂的文字" }, ["普通"]),
+        h("button", { class: "log-view-btn", type: "button", "data-view": "raw", title: "原始:完整技术日志(排错用)" }, ["原始"]),
+      ]),
+      h("div", { id: "output", class: "output" }, [
+        h("div", { class: "log-empty" }, ["操作过程与结果会显示在这里"]),
       ]),
     ]),
   );
@@ -442,28 +435,37 @@ function installIcon(id: string, name: string): El {
   return h("button", attrs, [svg]);
 }
 
+/** 「?」悬浮说明的分节:每节一个短标题 + 几行短句,不再一整段罗列所有说明。 */
+function tipSection(title: string, items: El[]): El {
+  return h("div", { class: "tip-sec" }, [h("div", { class: "tip-sec-title" }, [title]), ...items]);
+}
+
 /** 工具接入卡片标题行右侧的「?」图标:悬停展示图标与按钮说明(用真实图标,不用文字描述形状)。 */
 function toolsHelpContent(): El {
   const row = (iconName: string, desc: string): El =>
     h("div", { class: "tip-row" }, [icon(iconName), h("span", {}, [desc])]);
-  const btn = (label: string, desc: string): El =>
-    h("div", { class: "tip-row" }, [h("span", { class: "tip-key" }, [label]), h("span", {}, [desc])]);
-  return h("div", {}, [
-    row("package", "安装检测:绿=已检测到 CLI,灰=未检测到(PATH 与常见安装目录)"),
-    row("arrow-up", "升级:安装图标变橙色↑表示有新版本,点击按现有安装方式升级;未安装时点击可选官方方式安装"),
-    h("div", { class: "tip-note" }, ["行内状态标签:绿「已接入」= 与当前网关一致;橙「待更新」= 配置与当前连接不一致;灰「未接入」= 尚未写入(点「配置」写入);蓝「官方账号」= Codex 官方模式"]),
-    h("div", { class: "tip-note" }, ["状态图标均可点击重新检测;标题行的「升级」按钮为批量升级"]),
-    h("div", { class: "tip-note" }, ["Pi 卡片上的橙色 ext 角标 = 更新 Pi 扩展(packages,即点即更;pi 本体无更新时也可单独更新;升级 pi 后也会自动顺带更新扩展)"]),
-    btn("配置", "行内主按钮:生成/更新接入配置(写入官方配置文件;文件被外部改动过时自动备份 .bak-*)"),
-    btn("⋯", "更多动作:同步模型列表 / 查看配置状态 / 编辑配置文件 / 选择可见模型 / 从备份还原 等"),
-    btn("同步模型列表", "仅更新该工具的模型列表,不改 base_url / 密钥 / 默认模型"),
-    btn("选择可见模型", "选择 Codex 可见模型(上限 8 个;未选中的只在 models.json 里标为隐藏)"),
-    btn("查看配置状态", "查看该工具的配置状态"),
-    btn("从备份还原", "从备份恢复(可重命名/删除/编辑备份内容;「清理自动备份」按文件保留最近 10 个)"),
-    btn("生成鉴权 Token", "Reasonix:生成鉴权 Token"),
-    btn("关闭鉴权", "Reasonix:关闭鉴权"),
-    h("div", { class: "tip-note" }, ["Codex 行右侧的「自建网关 / 官方账号」= 一键切换并写入配置,随后可重启 ChatGPT / Codex 客户端生效"]),
-    h("div", { class: "tip-note" }, ["行内「代理」开关:Codex = Responses→Chat 转换(官方账号模式自动隐藏并停用);Claude = Anthropic Messages→Chat 转换,模型按「配置」里的 Claude 模型映射解析(去 [1m]/[200k] 后缀,claude-*-opus/sonnet/haiku 按角色映射)"]),
+  const kv = (label: string, desc: string): El =>
+    h("div", { class: "tip-row" }, [h("span", { class: "tip-key tip-key-wide" }, [label]), h("span", {}, [desc])]);
+  return h("div", { class: "tip-sections" }, [
+    tipSection("每行的状态标签", [
+      kv("已接入", "配置与当前网关一致（绿色）"),
+      kv("待更新", "配置与当前连接不一致（橙色），点「配置」重写"),
+      kv("未接入", "尚未写入该 Agent 的配置（灰色）"),
+      kv("官方账号", "Codex 官方登录模式（蓝色）"),
+    ]),
+    tipSection("左侧图标", [
+      row("package", "绿色 = 已检测到 CLI；灰色 = 未检测到（可点击选择安装方式）"),
+      row("arrow-up", "橙色 ↑ = 有新版本，点击按现有方式升级"),
+    ]),
+    tipSection("按钮", [
+      kv("配置", "每行唯一的主按钮：写入 / 更新接入配置（文件被外部改动过才备份 .bak-*）"),
+      kv("⋯", "详情（配置状态 + 已配置模型）、同步模型列表、编辑配置文件、选择可见模型、从备份还原等"),
+    ]),
+    tipSection("开关", [
+      kv("代理", "Codex：Responses→Chat 本地转换（官方账号模式自动停用）；Claude：Messages→Chat，模型按「配置」里的角色映射解析"),
+      kv("自建网关 / 官方账号", "Codex 专用：点击即切换并写入配置，随后可一键重启 ChatGPT / Codex 生效"),
+    ]),
+    h("div", { class: "tip-note" }, ["Pi 行上的橙色 ext 角标 = 更新 Pi 扩展（packages）；升级 Pi 本体后也会自动更新"]),
   ]);
 }
 
@@ -507,27 +509,24 @@ function mcpDom(kind: McpKind): { row: string; agents: string; chipPrefix: strin
 function mcpHelpContent(): El {
   const row = (iconName: string, desc: string): El =>
     h("div", { class: "tip-row" }, [icon(iconName), h("span", {}, [desc])]);
-  return h("div", {}, [
-    h("div", { class: "tip-note" }, [
-      "两个并列的内置 MCP 工具:联网搜索把算力平台的「网页搜索 / 网页抓取」包成 web_search / web_fetch(协议与 DeepSeek 官方 Tools API 一致);文生图把 OpenAI 兼容的 /images/generations 包成 generate_image,给自定义 provider 接上生图能力。",
+  const note = (text: string): El => h("div", { class: "tip-note" }, [text]);
+  return h("div", { class: "tip-sections" }, [
+    tipSection("联网搜索", [
+      note("把平台的 /api/v1/tools/search 与 /tools/fetch 包成 web_search / web_fetch；调用工具接口不占模型额度。"),
+      note("走本网关的 Agent（尤其 Claude Code）用不了 Anthropic 服务端 WebSearch（网关会 422），这个 MCP 把联网能力接回来。"),
+      note("搜索支持 site: / lang: / after: / before: / \"精确短语\" / -排除；抓取只支持公网 HTML 页面。"),
     ]),
-    h("div", { class: "tip-note" }, [
-      "为什么需要搜索:走本网关的 Agent(尤其 Claude Code)用不了 Anthropic 服务端的 WebSearch(网关会 422),也没有内置搜索;这个 MCP 直接调平台的 /api/v1/tools/search 与 /tools/fetch,把联网能力接回来。调用工具接口不占用模型月度额度。",
+    tipSection("文生图", [
+      note("调用 OpenAI 兼容的 /images/generations，工具名 generate_image，默认模型 openai/gpt-image-2。"),
+      note("size：auto / 1024x1024 / 1536x1024 / 1024x1536 / 2048x2048 / 2048x1152 / 3840x2160 / 2160x3840 或自定义；quality：auto / low / medium / high。"),
+      note("图片保存到本机（默认 ~/Pictures/axon-images），调用时可指定保存路径。"),
     ]),
-    h("div", { class: "tip-note" }, [
-      "搜索支持 site: / lang: / after: / before: / \"精确短语\" / -排除 等语法;抓取只支持公网可访问的 HTML 页面(内网地址、JSON 接口、需登录页面会 404)。",
+    tipSection("写入", [
+      row("package", "两个服务都内置于 Axon（--mcp-search / --mcp-image），不依赖 Node.js / npm；移动 app 位置后需重新写入"),
+      row("sliders", `只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} / ${MCP_IMAGE_SERVER} 各自这一条，其它 MCP server 原样保留；端点与 Key 复用当前连接`),
+      row("config", "支持 10 个客户端：Codex、Claude Code、Pi、omp、OpenCode、Grok、Hermes、dsh、WorkBuddy、CodeBuddy"),
     ]),
-    h("div", { class: "tip-note" }, [
-      "文生图:默认模型 openai/gpt-image-2;size 支持 auto / 1024x1024 / 1536x1024 / 1024x1536 / 2048x2048 / 2048x1152 / 3840x2160 / 2160x3840 或自定义,quality 支持 auto / low / medium / high;图片保存到本机(默认 ~/Pictures/axon-images,可在调用时指定保存路径)。",
-    ]),
-    row("package", "运行:两个服务都内置于 Axon 可执行文件(--mcp-search / --mcp-image 子命令),不依赖 Node.js / npm;写入的 MCP 配置 command 指向 app 自身,启动即用。移动 app 位置后需重新点「写入」"),
-    row("sliders", `写入:只增删改 mcp_servers.${MCP_DEEPSEEK_SERVER} / ${MCP_IMAGE_SERVER} 各自的这一条,其它 MCP server 原样保留;两组互不影响;端点与 Key 复用当前连接,切换连接后需要重新写入`),
-    row("config", "支持写入:Codex / Claude Code / Pi / omp / OpenCode / Grok / Hermes / dsh / WorkBuddy / CodeBuddy(dsh 在 cordis.patch.yml 里 insert 官方 dsh-mcp-client 实例,不动模型配置)"),
-    h("div", { class: "tip-note" }, [
-      BRAND.mcpDocUrl
-        ? "搜索接口文档可用卡片右上角「接口文档」打开。"
-        : "搜索协议与 DeepSeek 官方 Tools API 一致;生图为 OpenAI Images 兼容接口。",
-    ]),
+    ...(BRAND.mcpDocUrl ? [h("div", { class: "tip-note" }, ["搜索接口文档可用卡片右上角「接口文档」打开。"])] : []),
   ]);
 }
 
@@ -667,6 +666,8 @@ async function writeMcpOne(kind: McpKind, tool: flows.McpTarget): Promise<void> 
   const base = await mcpResolvedBase(kind);
   const r = await flows.configureMcp(tool, config, base, kind);
   log(r.lines);
+  const label = flows.MCP_TARGETS.find((t) => t.tool === tool)?.label ?? tool;
+  notify(r.changes.length > 0 ? `已写入 ${label} 的 MCP 配置` : `${label}: MCP 配置已是最新`, "info");
   await detectMcpAll(kind);
 }
 
@@ -676,9 +677,15 @@ async function writeMcpAll(kind: McpKind): Promise<void> {
     notify("先完成网关连接(Base URL + API Key):MCP 凭据复用当前连接", "error");
     return;
   }
-  const what = kind === "image" ? "文生图(generate_image,server 名 axon-image)" : "DeepSeek 联网搜索(server 名 deepseek-search)";
+  const what = kind === "image" ? "文生图 MCP（generate_image）" : "联网搜索 MCP（web_search / web_fetch）";
   const ok = await confirmDialogAsync(
-    `将把 ${what} 写入已接入本 app 的 Agent 的 MCP 配置:只新增/更新这一条,其它 MCP server 原样保留;确认?`,
+    {
+      title: `写入 ${what} 配置？`,
+      bullets: [
+        "只新增 / 更新这一条 server，其它 MCP server 原样保留",
+        "凭据与端点复用当前连接，切换连接后需重新写入",
+      ],
+    },
     "写入",
     "取消",
   );
@@ -695,7 +702,10 @@ async function writeMcpAll(kind: McpKind): Promise<void> {
 function removeMcpAllAction(kind: McpKind): void {
   const name = kind === "image" ? "axon-image" : "deepseek-search";
   confirmDialog(
-    `将从各 Agent 的 MCP 配置里移除 ${name} 这一条(其它 MCP server 与文件其它内容保留;外部改动过才备份),确认?`,
+    {
+      title: `移除 ${name} 这条 MCP 配置？`,
+      bullets: ["其它 MCP server 与文件其它内容保留", "文件被外部改动过时才会备份"],
+    },
     () =>
       void run(kind === "image" ? "生图 MCP 移除" : "MCP 移除", async () => {
         const r = await flows.removeMcpAll(kind);
@@ -805,7 +815,15 @@ function syncProxyEndpointHint(): void {
 async function toggleCodexProxy(on: boolean, input: HTMLInputElement): Promise<void> {
   if (!on) {
     const ok = await confirmDialogAsync(
-      "关闭 Codex 转换代理后,Codex 将直接连接网关。若网关卡 /responses 不可用(如 gpt-5.6 家族),请求会报 502 或「Model resources are currently busy」。确定关闭?",
+      {
+        title: "关闭 Codex 转换代理？",
+        bullets: [
+          "Codex 将直接连接网关",
+          "网关 /responses 不可用时（如 gpt-5.6 家族）会报 502 或「Model resources are currently busy」",
+        ],
+      },
+      "关闭",
+      "取消",
     );
     if (!ok) {
       input.checked = true;
@@ -1146,6 +1164,14 @@ function settingsMenu(): El {
     [icon("config")],
   );
   const pop = h("div", { id: "settings-pop", class: "settings-pop", role: "menu" }, [
+    h("button", { id: "btn-open-log", class: "settings-action", type: "button", title: "查看运行日志" }, [
+      h("span", { class: "settings-action-text" }, [
+        h("span", { class: "settings-row-title" }, ["运行日志"]),
+        h("span", { class: "settings-row-sub" }, ["操作过程与完整技术日志（排错用）"]),
+      ]),
+      h("span", { class: "settings-action-go" }, ["查看"]),
+    ]),
+    h("div", { class: "settings-sep" }, []),
     h("div", { class: "settings-row" }, [
       h("div", { class: "settings-row-text" }, [
         h("div", { class: "settings-row-title" }, ["调试接口"]),
@@ -1163,6 +1189,10 @@ function settingsMenu(): El {
     setOpen(!pop.classList.contains("open"));
   });
   pop.addEventListener("click", (e) => e.stopPropagation());
+  pop.querySelector("#btn-open-log")?.addEventListener("click", () => {
+    setOpen(false);
+    openLogModal();
+  });
   document.addEventListener("click", () => setOpen(false));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") setOpen(false);
@@ -1200,7 +1230,7 @@ async function checkAppUpdate(force = false): Promise<void> {
     const btn = h("button", { class: "btn btn-small", type: "button", title: isMac ? "一键升级:执行 brew upgrade axon-llm-dispenser" : "前往 GitHub Release 下载新版安装包" }, [isMac ? "升级" : "下载"]);
     btn.addEventListener("click", () => {
       if (isMac) {
-        confirmDialog(`升级 Axon 到 v${info.latest}?将执行 brew upgrade axon-llm-dispenser,升级会自动重启应用。`, () => {
+        confirmDialog({ title: `升级 Axon 到 v${info.latest}？`, bullets: ["将执行 brew upgrade axon-llm-dispenser", "升级完成后应用会自动重启"] }, () => {
           notify("brew 升级进行中,期间请勿强制退出;完成后应用自动重启为新版", "info");
           void bridge.appUpdateMacos().then(
             () => notify("升级完成,应用即将重启", "info"),
@@ -1469,7 +1499,7 @@ const ACTIONS: Record<string, { label: string; menuLabel: string; title: string 
   config: { label: "配置", menuLabel: "配置", title: "配置(覆盖现有配置;外部改动过才备份 .bak-*)" },
   refresh: { label: "同步", menuLabel: "同步模型列表", title: "仅更新模型列表:只写模型相关配置,不改 base_url / 密钥 / 默认模型(外部改动过才备份)" },
   models: { label: "选模", menuLabel: "选择可见模型", title: `选择 Codex 可见模型(${CODX_MAX_LISTED_MODELS} 个上限;未选中的写 visibility=hide,仅在 models.json 里生效)` },
-  status: { label: "状态", menuLabel: "查看配置状态", title: "查看配置状态" },
+  detail: { label: "详情", menuLabel: "详情", title: "查看该 Agent 的配置状态与已配置模型" },
   restore: { label: "还原", menuLabel: "从备份还原", title: "从备份还原" },
   token: { label: "生成", menuLabel: "生成鉴权 Token", title: "生成鉴权 Token" },
   authoff: { label: "关闭", menuLabel: "关闭鉴权", title: "关闭鉴权" },
@@ -1778,7 +1808,13 @@ async function onInstallIconClick(tool: string): Promise<void> {
   }
   const s = updStatus.get(tool);
   if (s?.updateAvailable) {
-    confirmDialog(`升级 ${s.label}?当前 ${s.version ?? "?"} → 最新 ${s.latest ?? "?"}(按现有安装方式 ${s.manager ?? "未知"}),过程日志实时显示在底部面板。`, () => {
+    confirmDialog(
+      {
+        title: `升级 ${s.label}？`,
+        bullets: [`版本 ${s.version ?? "?"} → ${s.latest ?? "?"}`, `按现有安装方式：${s.manager ?? "未知"}`],
+        note: "过程日志可在右上角「设置 → 运行日志」查看",
+      },
+      () => {
       void runUpgrade([tool]);
     });
     return;
@@ -1800,7 +1836,9 @@ function openInstallModal(tool: string, methods: bridge.InstallMethod[]): void {
   const bin = AGENT_CLIS[tool].bin;
   if (methods.length === 1) {
     const m = methods[0];
-    confirmDialog(`安装 ${bin}?将执行官方命令:${m.command}(过程日志实时显示在底部面板)`, () => {
+    confirmDialog(
+      { title: `安装 ${bin}？`, bullets: [`将执行：${m.command}`], note: "过程日志可在右上角「设置 → 运行日志」查看" },
+      () => {
       void runInstall(tool, m.id);
     });
     return;
@@ -1809,7 +1847,7 @@ function openInstallModal(tool: string, methods: bridge.InstallMethod[]): void {
   const overlay = h("div", { class: "modal-overlay" }, []);
   const modal = h("div", { class: "modal modal-sm" }, [
     h("h3", {}, [`安装 ${bin}`]),
-    h("div", { class: "modal-sub" }, ["选择官方安装方式(执行过程显示在底部日志面板)"]),
+    h("div", { class: "modal-sub" }, ["选择官方安装方式；执行过程可在右上角「设置 → 运行日志」查看"]),
   ]);
   const list = h("div", { class: "modal-list" }, []);
   for (const m of methods) {
@@ -1843,7 +1881,7 @@ async function runUpgrade(tools: string[]): Promise<void> {
   const entries: bridge.AgentUpdateEntry[] = tools.map((t) => ({ name: t, path: updStatus.get(t)?.path ?? null }));
   try {
     await bridge.agentUpdate(entries);
-    notify("升级任务完成,详见底部日志", "info");
+    notify("升级任务完成（详情见「设置 → 运行日志」）", "info");
   } catch (e) {
     notify(`升级失败: ${e}`, "error");
   }
@@ -1864,7 +1902,9 @@ async function onPiExtensionsClick(): Promise<void> {
     notify("未检测到 pi,请先安装 pi", "error");
     return;
   }
-  confirmDialog("更新 Pi 扩展(packages)?将执行 pi update --extensions,不更新 pi 本体,过程日志实时显示在底部面板。", () => {
+  confirmDialog(
+    { title: "更新 Pi 扩展（packages）？", bullets: ["将执行：pi update --extensions", "不更新 pi 本体"], note: "过程日志可在右上角「设置 → 运行日志」查看" },
+    () => {
     void runPiExtensionsUpdate(piPath);
   });
 }
@@ -1878,7 +1918,7 @@ async function runPiExtensionsUpdate(piPath: string): Promise<void> {
   badge?.setAttribute("disabled", "disabled");
   try {
     await bridge.piExtensionsUpdate(piPath);
-    notify("Pi 扩展更新完成,详见底部日志", "info");
+    notify("Pi 扩展更新完成（详情见「设置 → 运行日志」）", "info");
   } catch (e) {
     notify(`Pi 扩展更新失败: ${e}`, "error");
   }
@@ -2157,7 +2197,15 @@ function openInventoryModal(): void {
         const names = [...(selections.get(inv.tool) ?? new Set<string>())];
         if (names.length === 0) return;
         confirmDialog(
-          `将从「${inv.label}」删除 provider: ${names.join(", ")}。\n配置: ${inv.configPaths.join(" · ") || "(未找到配置文件)"}\n只删除与当前网关 baseUrl+Key 完全一致、且未被引用的条目；删除前会备份。确认?`,
+          {
+            title: `从「${inv.label}」删除 provider？`,
+            bullets: [
+              `将删除：${names.join("、")}`,
+              "只删与当前网关 baseUrl + Key 完全一致、且未被引用的条目",
+              "删除前会备份",
+            ],
+            note: inv.configPaths.join(" · ") || "未找到配置文件",
+          },
           () => {
             void run(`清理(${inv.label})`, async () => {
               const r = await flows.cleanupAgentProviders(inv.tool, names, config);
@@ -2281,7 +2329,6 @@ function fillFormFromProfile(p: appcfg.GatewayProfile): void {
 
 /** 把激活连接填进表单(启动加载共用)。 */
 function fillForm(cfg: bridge.AppConfig): void {
-  clearAgentFocus(); // 连接切换/恢复后左侧回到全量模型列表
   editingProfileId = cfg.activeProfileId;
   const p = appcfg.activeProfile(cfg);
   if (p) fillFormFromProfile(p);
@@ -2332,14 +2379,20 @@ function agentStatusLoader(tool: string): () => Promise<string[]> {
   }
 }
 
-/** 点击 Agent 行:左侧顶部显示该 Agent 的配置状态,下方列出并可增删改其已配置模型。 */
-async function focusAgent(tool: string, name: string, force = false): Promise<void> {
-  if (!force && focusedAgent?.tool === tool) return;
+// ---------------------------------------------------------------------------
+// Agent 配置详情弹窗:配置状态 + 已配置模型(可增删改草稿后保存)
+// 右侧 Agent 行本身不响应点击;点行尾「⋯」菜单里的「详情」打开此弹窗
+// ---------------------------------------------------------------------------
+
+let detailOverlay: El | null = null;
+
+/** 打开某 Agent 的配置详情弹窗:先出骨架,再并行读取模型 / 状态 / 一致性。 */
+async function openAgentDetail(tool: string, name: string): Promise<void> {
+  clearOverlays();
   readFields(); // 状态/端点比对用当前表单的连接信息
   focusedAgent = { tool, name };
   focusedModels = [];
   focusedDraft = [];
-  focusedSource = "";
   focusedEditable = false;
   focusedReason = "";
   focusedLoading = true;
@@ -2349,29 +2402,64 @@ async function focusAgent(tool: string, name: string, force = false): Promise<vo
   focusedStatusLoading = true;
   focusedStatusError = "";
   focusedEditing = null;
-  const token = ++focusToken;
-  syncAgentSelection();
-  renderModelsList();
 
-  const [modelsRes, statusRes, checkRes] = await Promise.allSettled([
-    flows.agentModels(tool, config),
-    agentStatusLoader(tool)(),
-    flows.detectAgentConfig(tool, config),
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const body = h("div", { class: "agent-detail-body", id: "agent-detail-body" }, []);
+  const editBtn = h("button", { class: "btn btn-ghost", type: "button", title: "打开该 Agent 的配置文件编辑器" }, ["编辑配置文件"]);
+  const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
+  const modal = h("div", { class: "modal agent-detail-modal" }, [
+    h("h3", {}, [`${name} · 配置详情`]),
+    body,
+    h("div", { class: "modal-footer" }, [editBtn, closeBtn]),
   ]);
-  if (token !== focusToken) return;
+  overlay.append(modal);
+  document.body.append(overlay);
+  detailOverlay = overlay;
+  const close = (): void => {
+    if (detailOverlay !== overlay) return;
+    detailOverlay = null;
+    focusToken++;
+    focusedAgent = null;
+    overlay.remove();
+  };
+  closeBtn.addEventListener("click", close);
+  overlayDismissers.set(overlay, close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  editBtn.addEventListener("click", () => {
+    close();
+    void openAgentEditor(tool, name);
+  });
+
+  renderAgentDetail();
+  await loadAgentDetail(focusedAgent);
+}
+
+/** 读取该 Agent 的已配置模型 + 状态 + 一致性,写进 focused* 状态并重绘弹窗。 */
+async function loadAgentDetail(f: FocusedAgent): Promise<void> {
+  const token = ++focusToken;
+  focusedLoading = true;
+  focusedStatusLoading = true;
+  renderAgentDetail();
+  const [modelsRes, statusRes, checkRes] = await Promise.allSettled([
+    flows.agentModels(f.tool, config),
+    agentStatusLoader(f.tool)(),
+    flows.detectAgentConfig(f.tool, config),
+  ]);
+  if (token !== focusToken || !focusedAgent) return;
   focusedLoading = false;
   focusedStatusLoading = false;
   if (modelsRes.status === "fulfilled") {
     focusedModels = modelsRes.value.ids;
     focusedDraft = modelsRes.value.ids.map((m) => m.id);
-    focusedSource = modelsRes.value.source;
     focusedEditable = modelsRes.value.editable;
     focusedReason = modelsRes.value.reason ?? "";
   }
   if (statusRes.status === "fulfilled") focusedStatusLines = statusRes.value;
   else focusedStatusError = String(statusRes.reason);
   if (checkRes.status === "fulfilled") focusedStatusCheck = checkRes.value;
-  renderModelsList();
+  renderAgentDetail();
 }
 
 /** 只重读配置状态(不动草稿)。 */
@@ -2381,41 +2469,21 @@ async function reloadFocusStatus(): Promise<void> {
   const token = focusToken;
   focusedStatusLoading = true;
   focusedStatusError = "";
-  renderModelsList();
+  renderAgentDetail();
   const [statusRes, checkRes] = await Promise.allSettled([agentStatusLoader(f.tool)(), flows.detectAgentConfig(f.tool, config)]);
   if (token !== focusToken || focusedAgent?.tool !== f.tool) return;
   focusedStatusLoading = false;
   if (statusRes.status === "fulfilled") focusedStatusLines = statusRes.value;
   else focusedStatusError = String(statusRes.reason);
   if (checkRes.status === "fulfilled") focusedStatusCheck = checkRes.value;
-  renderModelsList();
+  renderAgentDetail();
 }
 
-/** 还原为全量模型列表(点空白处 / 重新拉取 / 切换连接时调用)。 */
-function clearAgentFocus(): void {
-  if (!focusedAgent) return;
-  focusToken++;
-  focusedAgent = null;
-  focusedModels = [];
-  focusedDraft = [];
-  focusedSource = "";
-  focusedEditable = false;
-  focusedReason = "";
-  focusedLoading = false;
-  focusedSaving = false;
-  focusedStatusLines = null;
-  focusedStatusCheck = null;
-  focusedStatusLoading = false;
-  focusedStatusError = "";
-  focusedEditing = null;
-  syncAgentSelection();
-  renderModelsList();
-}
-
-function syncAgentSelection(): void {
-  document.querySelectorAll<HTMLElement>(".tool").forEach((el) => {
-    el.classList.toggle("selected", focusedAgent !== null && el.id === `tool-${focusedAgent.tool}`);
-  });
+/** 重绘配置详情弹窗(弹窗没开时什么都不做)。 */
+function renderAgentDetail(): void {
+  const host = document.getElementById("agent-detail-body");
+  if (!host || !focusedAgent) return;
+  host.replaceChildren(agentDetailEl(focusedAgent));
 }
 
 function focusedDirty(): boolean {
@@ -2423,7 +2491,7 @@ function focusedDirty(): boolean {
   return focusedDraft.some((id, i) => id !== focusedModels[i].id);
 }
 
-/** 状态区:结论 + 关键端点(详细字段折叠);状态区独立滚动,不推走下面的模型工具条。 */
+/** 状态区:结论 + 关键端点(详细状态 / 原始输出折叠);下面是已配置模型工具条。 */
 function agentPanelEl(focused: FocusedAgent): El {
   const panel = h("div", { class: "agent-panel-inner" }, []);
   const status = h("div", { class: "agent-status" }, []);
@@ -2439,6 +2507,9 @@ function agentPanelEl(focused: FocusedAgent): El {
     if (focusedStatusLines) {
       status.append(
         h("details", { class: "agent-status-detail" }, [h("summary", {}, ["详细状态"]), statusRowsEl(parseStatusLines(focusedStatusLines))]),
+      );
+      status.append(
+        h("details", { class: "status-raw" }, [h("summary", {}, ["原始输出"]), h("pre", {}, [focusedStatusLines.join("\n")])]),
       );
     }
   }
@@ -2461,7 +2532,7 @@ function agentPanelEl(focused: FocusedAgent): El {
       }
       focusedDraft = [...focusedDraft, id];
       focusedEditing = null;
-      renderModelsList();
+      renderAgentDetail();
       document.querySelector<HTMLInputElement>(".model-add-input")?.focus();
     };
     input.addEventListener("keydown", (e) => {
@@ -2477,7 +2548,7 @@ function agentPanelEl(focused: FocusedAgent): El {
     reset.addEventListener("click", () => {
       focusedDraft = focusedModels.map((m) => m.id);
       focusedEditing = null;
-      renderModelsList();
+      renderAgentDetail();
     });
     const save = h("button", { class: "btn btn-tool primary", type: "button", title: "把草稿写入该 Agent 的配置(仅模型条目)" }, [focusedSaving ? "保存中…" : "保存"]);
     save.disabled = !dirty || focusedSaving;
@@ -2490,8 +2561,18 @@ function agentPanelEl(focused: FocusedAgent): El {
   return panel;
 }
 
-/** Agent 视角的模型行:草稿可编辑(本地),保存时才写盘。 */
-function renderFocusedRows(list: El, focused: FocusedAgent): void {
+/** 配置详情弹窗正文:状态区 + 已配置模型列表。 */
+function agentDetailEl(focused: FocusedAgent): El {
+  const wrap = h("div", { class: "agent-detail" }, []);
+  wrap.append(agentPanelEl(focused));
+  const list = h("div", { class: "models-list agent-detail-models", id: "agent-detail-models" }, []);
+  renderDetailRows(list, focused);
+  wrap.append(list);
+  return wrap;
+}
+
+/** 详情弹窗里的模型行:草稿可编辑(本地),保存时才写盘。 */
+function renderDetailRows(list: El, focused: FocusedAgent): void {
   if (focusedLoading) {
     list.append(h("div", { class: "log-empty" }, ["读取该 Agent 的模型配置…"]));
     return;
@@ -2504,13 +2585,7 @@ function renderFocusedRows(list: El, focused: FocusedAgent): void {
     );
     return;
   }
-  const q = modelSearchQuery;
-  if (q && !focusedDraft.some((id) => id.toLowerCase().includes(q))) {
-    list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
-    return;
-  }
   focusedDraft.forEach((id, index) => {
-    if (q && !id.toLowerCase().includes(q)) return;
     if (focusedEditing?.index === index) {
       const input = h("input", { class: "input model-row-input", type: "text" });
       input.value = focusedEditing.value;
@@ -2524,7 +2599,7 @@ function renderFocusedRows(list: El, focused: FocusedAgent): void {
       ok.addEventListener("click", commit);
       cancel.addEventListener("click", () => {
         focusedEditing = null;
-        renderModelsList();
+        renderAgentDetail();
       });
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
@@ -2533,7 +2608,7 @@ function renderFocusedRows(list: El, focused: FocusedAgent): void {
         } else if (e.key === "Escape") {
           e.preventDefault();
           focusedEditing = null;
-          renderModelsList();
+          renderAgentDetail();
         }
       });
       list.append(h("div", { class: "model-row model-row-editing" }, [input, ok, cancel]));
@@ -2551,7 +2626,7 @@ function renderFocusedRows(list: El, focused: FocusedAgent): void {
       const del = h("button", { class: "model-row-act model-row-del", type: "button", title: "从列表移除" }, ["×"]);
       edit.addEventListener("click", () => {
         focusedEditing = { index, value: id };
-        renderModelsList();
+        renderAgentDetail();
       });
       del.addEventListener("click", () => void removeFocusedModel(index));
       row.append(edit, del);
@@ -2573,7 +2648,7 @@ function commitFocusedEdit(index: number, raw: string): void {
   }
   focusedDraft = focusedDraft.map((x, i) => (i === index ? id : x));
   focusedEditing = null;
-  renderModelsList();
+  renderAgentDetail();
 }
 
 /** 从草稿移除一个模型(先二次确认;仍不写盘)。 */
@@ -2582,7 +2657,7 @@ async function removeFocusedModel(index: number): Promise<void> {
   const f = focusedAgent;
   if (!id || !f) return;
   const ok = await confirmDialogAsync(
-    `从 ${f.name} 的模型列表中移除「${id}」?\n\n这一步只改草稿;点「保存」并再次确认后才会写入配置。`,
+    `从 ${f.name} 的模型列表中移除「${id}」?\n这一步只改草稿,点「保存」并再次确认后才会写入配置。`,
     "移除",
     "取消",
     "btn-danger",
@@ -2590,7 +2665,7 @@ async function removeFocusedModel(index: number): Promise<void> {
   if (!ok) return;
   focusedDraft = focusedDraft.filter((_, i) => i !== index);
   focusedEditing = null;
-  renderModelsList();
+  renderAgentDetail();
 }
 
 /** 保存草稿:先算变更,二次确认后只写模型条目。 */
@@ -2603,7 +2678,7 @@ async function saveFocusedModels(): Promise<void> {
     return;
   }
   focusedSaving = true;
-  renderModelsList();
+  renderAgentDetail();
   try {
     const p = await flows.planRefreshOne(f.tool, config, ids);
     if (p.skip || p.changes.length === 0) {
@@ -2611,80 +2686,72 @@ async function saveFocusedModels(): Promise<void> {
       return;
     }
     const ok = await confirmDialogAsync(
-      `保存 ${f.name} 的模型列表(${ids.length} 个)?\n${p.changes.join("\n")}\n\n` +
-        `只更新模型条目,不改 base_url / 密钥 / 默认模型;文件被外部改动过时自动备份(.bak-*).`,
+      {
+        title: `保存 ${f.name} 的模型列表（${ids.length} 个）？`,
+        bullets: ["只更新模型条目，不改 base_url / 密钥 / 默认模型", "文件被外部改动过时自动备份（.bak-*）"],
+        note: p.changes.join("\n"),
+      },
       "保存",
       "取消",
     );
     if (!ok) return;
-    log(await flows.applyRefreshPlans([p]));
+    const applied = await flows.applyRefreshPlans([p]);
+    log(applied);
+    notify(`已保存 ${f.name} 的模型列表（${ids.length} 个）`, "info");
     void detectAgentConfigOne(f.tool);
-    await focusAgent(f.tool, f.name, true);
+    focusedSaving = false;
+    await loadAgentDetail(f);
+    return;
   } catch (e) {
     notify(`保存失败: ${e}`, "error");
   } finally {
     focusedSaving = false;
-    renderModelsList();
+    renderAgentDetail();
   }
 }
 
-/** 渲染侧边模型列表:默认全量网关模型;选中 Agent 时顶部显示配置状态,下方显示其模型。 */
+/** 渲染左侧模型列表:始终是网关模型列表(可按搜索框过滤)。 */
 function renderModelsList(): void {
   const list = document.getElementById("models-list");
   if (!list) return;
-  const focused = focusedAgent;
-  const panel = document.getElementById("agent-panel");
-  if (panel) {
-    panel.hidden = focused === null;
-    panel.replaceChildren(...(focused ? [agentPanelEl(focused)] : []));
-  }
-  list.replaceChildren();
   const q = modelSearchQuery;
   const match = (id: string, owner?: string): boolean =>
     !q || id.toLowerCase().includes(q) || (owner ?? "").toLowerCase().includes(q);
-  if (focused) {
-    renderFocusedRows(list, focused);
-  } else {
-    const rows = q ? modelRows.filter((m) => match(m.id, m.ownedBy)) : modelRows;
-    if (modelRows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
-    else if (rows.length === 0) list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
-    // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
-    const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
-    for (const r of rows) {
-      const row = h("div", { class: "model-row" }, [
-        h("span", { class: "model-row-id" }, [r.id]),
-        // 未命中元数据表(规格为推断值)的模型标 "new"
-        ...(!isKnownModel(r.id) ? [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])] : []),
-        // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
-        ...(gatewayThinkingDisabled(r.id)
-          ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
-          : []),
-        ...(showOwner
-          ? [r.ownedBy ? h("span", { class: "model-row-owner" }, [r.ownedBy]) : h("span", { class: "model-row-owner" }, ["—"])]
-          : []),
-        h("button", { class: "model-row-del", type: "button", title: "移除" }, ["×"]),
-      ]);
-      (row.querySelector(".model-row-del") as El | null)?.addEventListener("click", () => {
-        modelRows = modelRows.filter((m) => m.id !== r.id);
-        renderModelsList();
-      });
-      list.append(row);
-    }
+  list.replaceChildren();
+  const rows = q ? modelRows.filter((m) => match(m.id, m.ownedBy)) : modelRows;
+  if (modelRows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
+  else if (rows.length === 0) list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
+  // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
+  const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
+  for (const r of rows) {
+    const row = h("div", { class: "model-row" }, [
+      h("span", { class: "model-row-id" }, [r.id]),
+      // 未命中元数据表(规格为推断值)的模型标 "new"
+      ...(!isKnownModel(r.id) ? [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])] : []),
+      // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
+      ...(gatewayThinkingDisabled(r.id)
+        ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
+        : []),
+      ...(showOwner
+        ? [r.ownedBy ? h("span", { class: "model-row-owner" }, [r.ownedBy]) : h("span", { class: "model-row-owner" }, ["—"])]
+        : []),
+      h("button", { class: "model-row-del", type: "button", title: "移除" }, ["×"]),
+    ]);
+    (row.querySelector(".model-row-del") as El | null)?.addEventListener("click", () => {
+      modelRows = modelRows.filter((m) => m.id !== r.id);
+      renderModelsList();
+    });
+    list.append(row);
   }
   const c = document.getElementById("model-count");
-  if (c) {
-    if (focusedLoading) c.textContent = "读取中…";
-    else if (focused) c.textContent = q ? `${focusedDraft.filter((id) => id.toLowerCase().includes(q)).length} / ${focusedDraft.length} 个模型` : `${focusedDraft.length} 个模型`;
-    else c.textContent = q ? `${modelRows.filter((m) => match(m.id, m.ownedBy)).length} / ${modelRows.length} 个模型` : `${modelRows.length} 个模型`;
-  }
-  // 标题直接体现当前聚焦的 Agent(不再单独放 badge);网关侧的 Doubao 过滤在 Agent 视角不适用
+  if (c) c.textContent = q ? `${rows.length} / ${modelRows.length} 个模型` : `${modelRows.length} 个模型`;
   const title = document.getElementById("models-title-text");
   if (title) {
-    title.textContent = focused ? `模型列表 · ${focused.name}` : "模型列表";
-    title.title = focused && focusedSource ? `来源: ${focusedSource}` : "";
+    title.textContent = "模型列表";
+    title.title = "";
   }
   const doubao = document.getElementById("doubao-filter-row");
-  if (doubao) doubao.hidden = focused !== null;
+  if (doubao) doubao.hidden = false;
 }
 
 /** 设置模型列表(替换式),并渲染。 */
@@ -2809,21 +2876,34 @@ function clearOverlays(): void {
   });
 }
 
+/** 确认弹窗正文:简单一句话用字符串;要列要点的写成 { title, bullets, note }。 */
+type ConfirmBody = string | { title: string; bullets?: string[]; note?: string };
+
+function confirmBodyNodes(body: ConfirmBody): El[] {
+  if (typeof body === "string") return [h("p", { class: "confirm-text" }, [body])];
+  const nodes: El[] = [h("p", { class: "confirm-title" }, [body.title])];
+  if (body.bullets && body.bullets.length > 0) {
+    nodes.push(h("ul", { class: "confirm-list" }, body.bullets.map((b) => h("li", {}, [b]))));
+  }
+  if (body.note) nodes.push(h("p", { class: "confirm-note" }, [body.note]));
+  return nodes;
+}
+
 /** 自定义确认弹窗(window.confirm 在 Tauri WebView 下不可用,故自实现)。
  * 不清除已有弹窗:允许叠加在还原弹窗等上层做二次确认(ESC 只关最上层)。
  * okClass 用于危险操作的红色确认按钮(如 btn-danger-solid)。 */
-function confirmDialog(message: string, onOk: () => void, okLabel = "确认", cancelLabel = "取消", okClass = ""): void {
+function confirmDialog(message: ConfirmBody, onOk: () => void, okLabel = "确认", cancelLabel = "取消", okClass = ""): void {
   void confirmDialogAsync(message, okLabel, cancelLabel, okClass).then((ok) => {
     if (ok) onOk();
   });
 }
 
 /** confirmDialog 的 Promise 版(刷新模型流程:先算变更、确认后才写入)。 */
-function confirmDialogAsync(message: string, okLabel = "确认", cancelLabel = "取消", okClass = ""): Promise<boolean> {
+function confirmDialogAsync(message: ConfirmBody, okLabel = "确认", cancelLabel = "取消", okClass = ""): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = h("div", { class: "modal-overlay" }, []);
     const modal = h("div", { class: "modal modal-sm" }, [
-      h("p", { class: "confirm-text" }, [message]),
+      ...confirmBodyNodes(message),
       h("div", { class: "modal-footer" }, [
         h("button", { class: "btn btn-ghost" }, [cancelLabel]),
         h("button", { class: `btn ${okClass}`.trim() }, [okLabel]),
@@ -3114,6 +3194,7 @@ function openClaudeConfigModal(): void {
           subagent: selects.subagent.value(),
         });
         log(r.lines);
+        notifyApplied("Claude Code", r);
         void detectAgentConfigOne("claude");
       });
     });
@@ -3233,7 +3314,11 @@ function openRestoreModal(tool: string): void {
         }
         const names = stale.slice(0, 5).map((s) => s.name).join("、");
         const ok = await confirmDialogAsync(
-          `将删除 ${stale.length} 个自动备份(每个文件保留最近 ${BACKUP_KEEP_AUTO} 个;手动重命名的备份不受影响):\n${names}${stale.length > 5 ? " …" : ""}\n删除后不可恢复,确认?`,
+          {
+            title: `删除 ${stale.length} 个自动备份？`,
+            bullets: [`每个文件只保留最近 ${BACKUP_KEEP_AUTO} 个自动备份，手动重命名的不受影响`, "删除后不可恢复"],
+            note: `${names}${stale.length > 5 ? " …" : ""}`,
+          },
           "删除",
           "取消",
           "btn-danger-solid",
@@ -3361,52 +3446,36 @@ async function run(label: string, fn: () => Promise<void>): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// 底部日志面板:默认 3 行高,展开按钮切到半屏,上边缘拖拽调整高度
+// 运行日志弹窗:节点常驻 hidden host(#log-host),打开时移入弹窗,关闭时移回
 // ---------------------------------------------------------------------------
 
-let FOOTER_MIN = 128; // 兜底默认值(3 行);启动时按日志区实际行高重算
-let FOOTER_ONE = 44; // 收起态(1 行)高度;启动时按日志区实际行高重算
-let footerCollapsed = true; // 默认收起成一行状态条;有操作日志进来自动展开到 3 行
-let logAutoExpand = true; // 启动自动拉取那一次日志不自动展开(保持默认的一行状态条)
+let logOverlay: El | null = null;
 
-/** 右列可用高度(终端输出与工具卡片共享;窗口未完成布局时退回窗口高度估算)。 */
-function rightColumnHeight(): number {
-  const col = $("footer").closest(".col-right") as HTMLElement | null;
-  const h = col?.clientHeight ?? 0;
-  return h > 0 ? h : window.innerHeight - 120;
-}
-
-function setFooterHeight(h: number): void {
-  const footer = $("footer");
-  const min = footerCollapsed ? FOOTER_ONE : FOOTER_MIN;
-  // 上限:右列高度减去工具卡片的最小可视高度与列间距,避免把工具卡片压没
-  const max = Math.max(min, rightColumnHeight() - 220 - 16);
-  footer.style.height = `${Math.min(Math.max(h, min), max)}px`;
-  footer.dataset.collapsed = footerCollapsed ? "1" : "0";
-  syncExpandBtn();
-}
-
-/** 展开/收起按钮图标与提示随面板高度状态切换。 */
-function syncExpandBtn(): void {
-  const expanded = $("footer").offsetHeight > FOOTER_MIN + 20;
-  const btn = $("btn-expand-log");
-  btn.replaceChildren(icon(expanded ? "chevron-down" : "chevron-up"));
-  btn.title = expanded ? "收起日志面板" : "展开日志面板";
-}
-
-/** 按日志块实际高度计算收起态(1 行)与展开态(3 行)高度,避免跨平台字体/padding 差异。 */
-function initFooterMin(): void {
-  const footer = $("footer");
-  const out = $("output");
-  const overhead = footer.offsetHeight - out.clientHeight; // 拖拽条 + 标题栏 + 边距
-  const probe = h("div", { class: "log-block" }, ["行"]); // 探针块:实测一条日志的实际高度
-  out.append(probe);
-  const rowH = probe.offsetHeight;
-  probe.remove();
-  FOOTER_ONE = overhead + 16 + rowH + 4; // 16 = 日志区上下 padding,+4 缓冲
-  FOOTER_MIN = overhead + 16 + 3 * rowH + 4;
-  footerCollapsed = true;
-  setFooterHeight(FOOTER_ONE);
+function openLogModal(): void {
+  if (logOverlay) return;
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const logView = $("log-view");
+  const output = $("output");
+  const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
+  const modal = h("div", { class: "modal log-modal" }, [
+    h("div", { class: "log-modal-head" }, [h("h3", {}, ["运行日志"]), logView]),
+    output,
+    h("div", { class: "modal-footer" }, [closeBtn]),
+  ]);
+  overlay.append(modal);
+  document.body.append(overlay);
+  logOverlay = overlay;
+  const close = (): void => {
+    $("log-host").append(logView, output); // 移回 hidden host,保留日志内容
+    overlay.remove();
+    logOverlay = null;
+  };
+  closeBtn.addEventListener("click", close);
+  overlayDismissers.set(overlay, close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  output.scrollTop = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -3549,8 +3618,13 @@ async function resolveDuplicateBeforeSave(): Promise<boolean> {
   const dup = appcfg.findDuplicateProfile(config.profiles, cur, cur.id);
   if (!dup) return true;
   const ok = await confirmDialogAsync(
-    `已存在相同 Base URL 与 API Key 的配置「${appcfg.effectiveDisplayName(dup)}」(名称/显示名不同也算重复)。\n` +
-      `合并为一条配置(保留已有配置,补全它缺少的端点;不再新建)?`,
+    {
+      title: `已存在相同 Base URL 与 API Key 的配置「${appcfg.effectiveDisplayName(dup)}」`,
+      bullets: [
+        "配置名 / 显示名不同也算重复",
+        "合并为一条配置：保留已有配置，补全它缺少的端点（不再新建）",
+      ],
+    },
     "合并",
     "取消",
   );
@@ -3642,18 +3716,25 @@ async function importProfilesFromAgents(): Promise<void> {
     return;
   }
   const plans = candidates.map((c) => ({ cand: c, dup: findDuplicateProfileForCandidate(config.profiles, c) }));
-  const lines: string[] = [`从已安装 Agent 读取到 ${candidates.length} 条自定义 provider 配置:`];
+  const bullets: string[] = [];
   plans.forEach(({ cand, dup }, i) => {
-    lines.push(`${i + 1}) 「${cand.provider}」 ${cand.baseUrl}`);
-    lines.push(`   来源:${cand.sources.map((s) => s.label).join("、")}${cand.active ? "(当前使用)" : ""}`);
-    if (cand.anthropicBaseUrl) lines.push(`   Anthropic 端点:${cand.anthropicBaseUrl}(推导)`);
-    if (cand.chatgptBaseUrl && cand.chatgptBaseUrl !== cand.baseUrl) lines.push(`   ChatGPT 兼容端点:${cand.chatgptBaseUrl}(推导)`);
-    if (dup) lines.push(`   与现有配置「${appcfg.effectiveDisplayName(dup)}」相同(Base URL 与 API Key 一致)→ 合并进该配置,不新建`);
+    const parts = [`${i + 1}) 「${cand.provider}」 ${cand.baseUrl}`];
+    parts.push(`来源：${cand.sources.map((s) => s.label).join("、")}${cand.active ? "（当前使用）" : ""}`);
+    if (cand.anthropicBaseUrl) parts.push(`Anthropic 端点（推导）：${cand.anthropicBaseUrl}`);
+    if (cand.chatgptBaseUrl && cand.chatgptBaseUrl !== cand.baseUrl) parts.push(`ChatGPT 兼容端点（推导）：${cand.chatgptBaseUrl}`);
+    if (dup) parts.push(`与现有配置「${appcfg.effectiveDisplayName(dup)}」相同（Base URL 与 API Key 一致）→ 合并进该配置,不新建`);
+    bullets.push(parts.join(" · "));
   });
   const activeEmpty = !config.baseUrl || !config.apiKey;
-  lines.push("");
-  lines.push(activeEmpty ? "将保存为连接配置并设为当前连接,确认?" : "将保存为连接配置(不切换当前连接),确认?");
-  const ok = await confirmDialogAsync(lines.join("\n"), "导入并保存", "取消");
+  const ok = await confirmDialogAsync(
+    {
+      title: `从已安装 Agent 读取到 ${candidates.length} 条自定义 provider 配置`,
+      bullets,
+      note: activeEmpty ? "将保存为连接配置并设为当前连接" : "将保存为连接配置（不切换当前连接）",
+    },
+    "导入并保存",
+    "取消",
+  );
   if (!ok) return;
 
   const importedIds: string[] = [];
@@ -3864,36 +3945,6 @@ function statusSummary(tool: string, chk: Awaited<ReturnType<typeof flows.detect
   return wrap;
 }
 
-/** 状态弹窗:先打开骨架再异步读取,原始行折叠在底部供排查。 */
-async function openAgentStatus(tool: string, name: string, load: () => Promise<string[]>): Promise<void> {
-  clearOverlays();
-  const overlay = h("div", { class: "modal-overlay" }, []);
-  const body = h("div", { class: "status-body" }, [h("div", { class: "log-empty" }, ["读取配置中…"])]);
-  const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
-  const modal = h("div", { class: "modal status-modal" }, [
-    h("h3", {}, [`${name} · 配置状态`]),
-    body,
-    h("div", { class: "modal-footer" }, [closeBtn]),
-  ]);
-  overlay.append(modal);
-  document.body.append(overlay);
-  closeBtn.addEventListener("click", () => overlay.remove());
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) overlay.remove();
-  });
-  try {
-    const lines = await load();
-    const chk = await flows.detectAgentConfig(tool, config);
-    const details = h("details", { class: "status-raw" }, [
-      h("summary", {}, ["原始输出"]),
-      h("pre", {}, [lines.join("\n")]),
-    ]);
-    body.replaceChildren(statusSummary(tool, chk), statusRowsEl(parseStatusLines(lines)), details);
-  } catch (e) {
-    body.replaceChildren(h("div", { class: "log-empty" }, [`读取失败: ${e}`]));
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Agent 配置编辑器:行号 + 保存前格式校验(JSON/JSONC/TOML/YAML/ENV)
 // ---------------------------------------------------------------------------
@@ -4066,7 +4117,7 @@ async function openAgentEditor(tool: string, name: string): Promise<void> {
         clearError();
         notify(`${name} · ${file.label} 已保存${w.backup ? `(备份: ${w.backup})` : ""}`, "info");
         void detectAgentConfigOne(tool);
-        if (focusedAgent?.tool === tool) void focusAgent(tool, name, true);
+        if (focusedAgent?.tool === tool) void loadAgentDetail(focusedAgent);
       } catch (e) {
         err.hidden = false;
         err.textContent = `保存失败: ${e}`;
@@ -4080,21 +4131,6 @@ async function openAgentEditor(tool: string, name: string): Promise<void> {
 function bind(): void {
   // 「⋯」菜单:点任意空白处、滚动容器、窗口缩放时关闭(ESC 在 boot 的全局处理器里关闭)
   document.addEventListener("click", () => closeToolMenus());
-  // 左侧模型列表跟随右侧 Agent:点行聚焦该 Agent 已配置的模型;点 app 空白处还原全量。
-  // 用 composedPath(派发时快照)而非 target.closest:行内点击可能触发重渲染,把 target 摘出 DOM。
-  document.addEventListener("click", (ev) => {
-    const path = ev.composedPath() as Element[];
-    const has = (sel: string): boolean => path.some((n) => typeof n.matches === "function" && n.matches(sel));
-    if (has(".modal-overlay")) return; // 弹窗(含保存/删除的二次确认)不改变左侧聚焦与草稿
-    const row = path.find((n) => typeof n.matches === "function" && n.matches(".tool[id^='tool-']"));
-    if (row) {
-      if (has("button, input, label, .seg")) return; // 行内按钮/开关不触发聚焦
-      const spec = toolSpecs.find((s) => `tool-${s.id}` === row.id);
-      if (spec) void focusAgent(spec.id, spec.name);
-      return;
-    }
-    if (!has(".models-sidebar")) clearAgentFocus();
-  });
   window.addEventListener("scroll", () => closeToolMenus(), true);
   window.addEventListener("resize", () => closeToolMenus());
 
@@ -4111,7 +4147,13 @@ function bind(): void {
   $("btn-upgrade-all").addEventListener("click", () => {
     const names = [...updStatus.entries()].filter(([, s]) => s.updateAvailable).map(([n]) => n);
     if (names.length === 0) return;
-    confirmDialog(`将升级 ${names.length} 个 Agent(${names.join("、")}),按各自现有安装方式执行,过程日志实时显示在底部面板。确认?`, () => {
+    confirmDialog(
+      {
+        title: `升级 ${names.length} 个 Agent？`,
+        bullets: [`${names.join("、")}`, "按各自现有安装方式执行"],
+        note: "过程日志可在右上角「设置 → 运行日志」查看",
+      },
+      () => {
       void runUpgrade(names);
     });
   });
@@ -4128,42 +4170,6 @@ function bind(): void {
   modelSearchEl?.addEventListener("input", () => {
     modelSearchQuery = modelSearchEl.value.trim().toLowerCase();
     renderModelsList();
-  });
-
-  // 底部日志面板:拖拽调高、把手上的 chevron 按钮单击展开/收起、窗口缩放时重新夹紧
-  initFooterMin();
-  window.addEventListener("resize", () => setFooterHeight($("footer").offsetHeight));
-  $("btn-expand-log").addEventListener("pointerdown", (e) => e.stopPropagation()); // 点按钮不触发拖拽
-  $("btn-expand-log").addEventListener("click", () => {
-    const expanded = $("footer").offsetHeight > FOOTER_MIN + 20;
-    if (expanded) {
-      footerCollapsed = true; // 收起成一行状态条
-      setFooterHeight(FOOTER_ONE);
-    } else {
-      footerCollapsed = false;
-      setFooterHeight(Math.floor(rightColumnHeight() / 2));
-    }
-  });
-  $("footer-handle").addEventListener("pointerdown", (e) => {
-    if ((e.target as HTMLElement).closest("button")) return; // 手柄里的按钮(展开/视图切换)不触发拖拽
-    e.preventDefault();
-    const startY = e.clientY;
-    const startH = $("footer").offsetHeight;
-    document.body.classList.add("footer-dragging");
-    const move = (ev: PointerEvent): void => {
-      const h = startH + startY - ev.clientY;
-      footerCollapsed = h <= FOOTER_ONE + 10;
-      setFooterHeight(h);
-    };
-    const stop = (): void => {
-      document.body.classList.remove("footer-dragging");
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", stop);
   });
 
   // 「保存」= 旧的「连接并保存」+「保存」合并:校验 → 去重合并 → 设为当前 → 拉取模型验证连接 → 落盘。
@@ -4214,12 +4220,12 @@ function bind(): void {
   });
 
   $("btn-fetch").addEventListener("click", () => {
-    clearAgentFocus(); // 重新拉取 = 回到全量模型列表
     $("btn-save").click();
   });
 
-  // 每个 Agent 的「详情」:打开配置文件编辑器
+  // 每个 Agent 的「详情」:配置详情弹窗(状态 + 已配置模型);「编辑配置文件」沿旧逻辑打开编辑器
   for (const spec of toolSpecs) {
+    document.getElementById(`btn-${spec.id}-detail`)?.addEventListener("click", () => void openAgentDetail(spec.id, spec.name));
     document.getElementById(`btn-${spec.id}-edit`)?.addEventListener("click", () => void openAgentEditor(spec.id, spec.name));
   }
 
@@ -4231,6 +4237,7 @@ function bind(): void {
         await bridge.proxyStop().catch(() => {});
         const r = await flows.configureCodex(config, []);
         log(["—— Codex 官方账号 ——", ...r.lines]);
+        notifyApplied("Codex", r);
         await persistConfig().catch(() => {});
         syncCodexAccountToggle();
         syncProxyEndpointHint();
@@ -4249,6 +4256,7 @@ function bind(): void {
       config.codexBaseUrlSource = source;
       const r = await flows.configureCodex(config, ids, listed);
       log(r.lines);
+      notifyApplied("Codex", r);
       rememberCodexChoice(listed, ids);
       await persistConfig().catch(() => {});
       syncCodexAccountToggle();
@@ -4275,15 +4283,13 @@ function bind(): void {
     }),
   );
 
-  $("btn-codex-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("codex", "Codex", () => flows.codexStatus(config));
-  });
-
   $("btn-codex-restore").addEventListener("click", () => openRestoreModal("codex"));
 
   $("btn-reasonix-config").addEventListener("click", () =>
-    confirmDialog("将更新 Reasonix 的接入配置:写入 config.toml / .env 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?", () => {
+    confirmDialog({
+      title: "更新 Reasonix 的接入配置？",
+      bullets: ["写入 config.toml / .env 的 provider、鉴权与模型字段", "其它设置保留", "文件被外部改动过时自动备份（.bak-*）"],
+    }, () => {
       void run("Reasonix 配置", async () => {
         readFields();
         if (!validateProvider()) return;
@@ -4291,38 +4297,39 @@ function bind(): void {
         if (!ids) return;
         const r = await flows.configureReasonix(config, ids);
         log(r.lines);
+        notifyApplied("Reasonix", r);
         void detectAgentConfigOne("reasonix");
       });
     }),
   );
 
-  $("btn-reasonix-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("reasonix", "Reasonix", () => flows.reasonixStatus(config));
-  });
-
   $("btn-reasonix-restore").addEventListener("click", () => openRestoreModal("reasonix"));
 
   $("btn-reasonix-token").addEventListener("click", () =>
-    confirmDialog("将生成新的固定鉴权 Token 并写入 Reasonix [serve] 段(覆盖旧 Token;文件被外部改动过时自动备份),确认?", () => {
+    confirmDialog({ title: "生成新的 Reasonix 鉴权 Token？", bullets: ["写入 [serve] 段，覆盖旧 Token", "文件被外部改动过时自动备份（.bak-*）"] }, () => {
       void run("生成 Token", async () => {
         const r = await flows.generateReasonixAuth();
         log(r.lines);
+        notify("已生成新的 Reasonix 鉴权 Token 并写入配置", "info");
       });
     }),
   );
 
   $("btn-reasonix-authoff").addEventListener("click", () =>
-    confirmDialog("将 Reasonix 鉴权改回 auth_mode=none 并移除 token,确认?", () => {
+    confirmDialog({ title: "关闭 Reasonix 鉴权？", bullets: ["改回 auth_mode=none 并移除 token"] }, () => {
       void run("关闭鉴权", async () => {
         const r = await flows.disableReasonixAuth();
         log(r.lines);
+        notify("已关闭 Reasonix 鉴权（auth_mode=none）", "info");
       });
     }),
   );
 
   $("btn-dsh-config").addEventListener("click", () =>
-    confirmDialog("将更新 dsh 的接入配置:写入 settings.yaml / .credentials.yaml 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?", () => {
+    confirmDialog({
+      title: "更新 dsh 的接入配置？",
+      bullets: ["写入 settings.yaml / .credentials.yaml 的 provider、鉴权与模型字段", "其它设置保留", "文件被外部改动过时自动备份（.bak-*）"],
+    }, () => {
       void run("dsh 配置", async () => {
         readFields();
         if (!validateProvider()) return;
@@ -4330,20 +4337,23 @@ function bind(): void {
         if (!ids) return;
         const r = await flows.configureDsh(config, ids);
         log(r.lines);
+        notifyApplied("DeepSeek Harness (dsh)", r);
         void detectAgentConfigOne("dsh");
       });
     }),
   );
 
-  $("btn-dsh-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("dsh", "DeepSeek Harness (dsh)", () => flows.dshStatus(config));
-  });
-
   $("btn-dsh-restore").addEventListener("click", () => openRestoreModal("dsh"));
 
   $("btn-grok-config").addEventListener("click", () =>
-    confirmDialog("将更新 grok 的接入配置:写入 config.toml 的 [model_providers.<name>] 与每模型 [model.<id>] 块,保留其它设置;API Key 以明文写入 provider 块(grok 不加载 home .env,env_key 需 shell 导出故不用);原文件自动备份(.bak-*),确认?", () => {
+    confirmDialog({
+      title: "更新 Grok 的接入配置？",
+      bullets: [
+        "写入 config.toml 的 [model_providers.<name>] 与每模型 [model.<id>] 块",
+        "API Key 以明文写入 provider 块（grok 不读 home .env）",
+        "其它设置保留；文件被外部改动过时自动备份（.bak-*）",
+      ],
+    }, () => {
       void run("grok 配置", async () => {
         readFields();
         if (!validateProvider()) return;
@@ -4351,24 +4361,25 @@ function bind(): void {
         if (!ids) return;
         const r = await flows.configureGrok(config, ids);
         log(r.lines);
+        notifyApplied("Grok", r);
         void detectAgentConfigOne("grok");
       });
     }),
   );
-
-  $("btn-grok-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("grok", "Grok", () => flows.grokStatus(config));
-  });
 
   $("btn-grok-restore").addEventListener("click", () => openRestoreModal("grok"));
 
   // WorkBuddy / CodeBuddy:models.json 自定义模型条目(vendor 作为归属标记)
   const buddyConfig = (kind: "workbuddy" | "codebuddy", label: string) => () =>
     confirmDialog(
-      `将更新 ${label} 的自定义模型配置:在 ~/.${kind}/models.json 写入 vendor 为本工具显示名的模型条目` +
-        `(完整 /chat/completions 地址 + 明文 API Key + 思考档位),其它条目原样保留;` +
-        `同 id 的外部条目会跳过(不覆盖你自己写的);文件被外部改动过时自动备份(.bak-*),确认?`,
+      {
+        title: `更新 ${label} 的自定义模型配置？`,
+        bullets: [
+          `在 ~/.${kind}/models.json 写入 vendor 为本工具显示名的模型条目（/chat/completions 地址 + 明文 API Key + 思考档位）`,
+          "同 id 的外部条目跳过（不覆盖你自己写的）；其它条目保留",
+          "文件被外部改动过时自动备份（.bak-*）",
+        ],
+      },
       () => {
         void run(`${label} 配置`, async () => {
           readFields();
@@ -4377,6 +4388,7 @@ function bind(): void {
           if (!ids) return;
           const r = await flows.configureBuddy(kind, config, ids);
           log(r.lines);
+          notifyApplied(label, r);
           void detectAgentConfigOne(kind);
         });
       },
@@ -4384,21 +4396,19 @@ function bind(): void {
 
   $("btn-workbuddy-config").addEventListener("click", buddyConfig("workbuddy", "WorkBuddy"));
   $("btn-codebuddy-config").addEventListener("click", buddyConfig("codebuddy", "CodeBuddy"));
-  $("btn-workbuddy-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("workbuddy", "WorkBuddy", () => flows.buddyStatus("workbuddy", config));
-  });
-  $("btn-codebuddy-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("codebuddy", "CodeBuddy", () => flows.buddyStatus("codebuddy", config));
-  });
   $("btn-workbuddy-restore").addEventListener("click", () => openRestoreModal("workbuddy"));
   $("btn-codebuddy-restore").addEventListener("click", () => openRestoreModal("codebuddy"));
 
   $("btn-hermes-config").addEventListener("click", () =>
     confirmDialog(
-      "将更新 Hermes 的接入配置:写入 config.yaml 的 providers.<name>(base_url / api_key 明文 / chat_completions + 每模型 context_length、supports_vision)," +
-        "并把 model.provider / model.default 指向本网关;auxiliary 各槽位与 fallback_providers 不动;原文件自动备份(.bak-*),确认?",
+      {
+        title: "更新 Hermes 的接入配置？",
+        bullets: [
+          "写入 config.yaml 的 providers.<name>（base_url / api_key 明文 / chat_completions + 每模型 context_length、supports_vision）",
+          "model.provider / model.default 指向本网关；auxiliary 槽位与 fallback_providers 不动",
+          "文件被外部改动过时自动备份（.bak-*）",
+        ],
+      },
       () => {
         void run("Hermes 配置", async () => {
           readFields();
@@ -4407,28 +4417,23 @@ function bind(): void {
           if (!ids) return;
           const r = await flows.configureHermes(config, ids);
           log(r.lines);
+          notifyApplied("Hermes", r);
           void detectAgentConfigOne("hermes");
         });
       },
     ),
   );
-  $("btn-hermes-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("hermes", "Hermes", () => flows.hermesStatus(config));
-  });
   $("btn-hermes-restore").addEventListener("click", () => openRestoreModal("hermes"));
 
   $("btn-claude-config").addEventListener("click", () => openClaudeConfigModal());
 
-  $("btn-claude-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("claude", "Claude Code", () => flows.claudeStatus());
-  });
-
   $("btn-claude-restore").addEventListener("click", () => openRestoreModal("claude"));
 
   $("btn-pi-config").addEventListener("click", () =>
-    confirmDialog("将更新 Pi 的接入配置:写入 models.json / settings.json 中 provider/鉴权与模型相关字段,保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?", () => {
+    confirmDialog({
+      title: "更新 Pi 的接入配置？",
+      bullets: ["写入 models.json / settings.json 的 provider、鉴权与模型字段", "其它设置保留", "文件被外部改动过时自动备份（.bak-*）"],
+    }, () => {
       void run("Pi 配置", async () => {
         readFields();
         if (!validateProvider()) return;
@@ -4436,20 +4441,23 @@ function bind(): void {
         if (!ids) return;
         const r = await flows.configurePi(config, ids);
         log(r.lines);
+        notifyApplied("Pi agent", r);
         void detectAgentConfigOne("pi");
       });
     }),
   );
 
-  $("btn-pi-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("pi", "Pi agent", () => flows.piStatus(config));
-  });
-
   $("btn-pi-restore").addEventListener("click", () => openRestoreModal("pi"));
 
   $("btn-omp-config").addEventListener("click", () =>
-    confirmDialog("将更新 omp 的接入配置:写入 models.yml / config.yml 中 provider/鉴权与模型相关字段,DeepSeek 模型应用官方特配(thinking 等级 + 完整 compat),保留其它设置;文件被外部改动过时自动备份(.bak-*),确认?", () => {
+    confirmDialog({
+      title: "更新 omp 的接入配置？",
+      bullets: [
+        "写入 models.yml / config.yml 的 provider、鉴权与模型字段",
+        "DeepSeek 模型应用官方特配（thinking 等级 + 完整 compat）",
+        "其它设置保留；文件被外部改动过时自动备份（.bak-*）",
+      ],
+    }, () => {
       void run("omp 配置", async () => {
         readFields();
         if (!validateProvider()) return;
@@ -4457,21 +4465,23 @@ function bind(): void {
         if (!ids) return;
         const r = await flows.configureOmp(config, ids);
         log(r.lines);
+        notifyApplied("Oh My Pi", r);
         void detectAgentConfigOne("omp");
       });
     }),
   );
 
-  $("btn-omp-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("omp", "Oh My Pi", () => flows.ompStatus(config));
-  });
-
   $("btn-omp-restore").addEventListener("click", () => openRestoreModal("omp"));
 
   $("btn-opencode-config").addEventListener("click", () =>
     confirmDialog(
-      "将更新 OpenCode 的接入配置:写入 ~/.config/opencode/opencode.json(provider 块 + 默认 model)与 ~/.local/share/opencode/auth.json(密钥,0600,不备份),保留其它设置;opencode.json 外部改动过时自动备份(.bak-*),确认?",
+      {
+        title: "更新 OpenCode 的接入配置？",
+        bullets: [
+          "写入 ~/.config/opencode/opencode.json（provider 块 + 默认 model）与 ~/.local/share/opencode/auth.json（密钥，0600）",
+          "其它设置保留；opencode.json 被外部改动过时自动备份（.bak-*）",
+        ],
+      },
       () => {
         void run("OpenCode 配置", async () => {
           readFields();
@@ -4480,16 +4490,12 @@ function bind(): void {
           if (!ids) return;
           const r = await flows.configureOpenCode(config, ids);
           log(r.lines);
+          notifyApplied("OpenCode", r);
           void detectAgentConfigOne("opencode");
         });
       },
     ),
   );
-
-  $("btn-opencode-status").addEventListener("click", () => {
-    readFields();
-    void openAgentStatus("opencode", "OpenCode", () => flows.opencodeStatus(config));
-  });
 
   $("btn-opencode-restore").addEventListener("click", () => openRestoreModal("opencode"));
 
@@ -4498,14 +4504,17 @@ function bind(): void {
   /** 执行单个刷新计划:跳过/无变化直接记日志,否则确认后写入。返回是否真的写盘。 */
   const applyOnePlan = async (agent: string, label: string, p: flows.ModelsRefreshPlan): Promise<boolean> => {
     if (p.skip || p.changes.length === 0) {
-      log([`${label}: ${p.skip ?? "模型列表已是最新,无变化"}`]);
+      notify(`${label}: ${p.skip ?? "模型列表已是最新,无变化"}`, "info");
       return false;
     }
-    const ok = await confirmDialogAsync(
-      `仅更新模型列表(${label}):\n${p.changes.join("\n")}\n\n只写模型相关配置,不改 base_url / 密钥 / 默认模型;文件被外部改动过时自动备份(.bak-*),确认?`,
-    );
+    const ok = await confirmDialogAsync({
+      title: `仅更新 ${label} 的模型列表？`,
+      bullets: ["只写模型相关配置，不改 base_url / 密钥 / 默认模型", "文件被外部改动过时自动备份（.bak-*）"],
+      note: p.changes.join("\n"),
+    });
     if (!ok) return false;
     log(await flows.applyRefreshPlans([p]));
+    notify(`已更新 ${label} 的模型列表`, "info");
     void detectAgentConfigOne(agent);
     return true;
   };
@@ -4535,7 +4544,7 @@ function bind(): void {
       if (!ids) return;
       const base = await flows.planRefreshCodex(config, ids, undefined, codexMemory());
       if (base.skip) {
-        log([`Codex: ${base.skip}`]);
+        notify(`Codex: ${base.skip}`, "info");
         return;
       }
       const listed = await resolveCodexListed(ids);
@@ -4579,14 +4588,18 @@ function bind(): void {
       const ready = plans.filter((p) => !p.skip && p.changes.length > 0);
       if (ready.length === 0) {
         log(plans.map((p) => `- ${p.agent}: ${p.skip ?? "无变化"}`));
+        notify("全部已接入 Agent 的模型列表都已是最新", "info");
         return;
       }
       const detail = ready.map((p) => `${p.agent}: ${p.changes.join("; ")}`).join("\n");
-      const ok = await confirmDialogAsync(
-        `将刷新 ${ready.length} 个已接入 Agent 的模型列表:\n${detail}\n\n只写模型相关配置,不改 base_url / 密钥 / 默认模型;各自文件被外部改动过时自动备份(.bak-*),确认?`,
-      );
+      const ok = await confirmDialogAsync({
+        title: `刷新 ${ready.length} 个已接入 Agent 的模型列表？`,
+        bullets: ["只写模型相关配置，不改 base_url / 密钥 / 默认模型", "各自文件被外部改动过时自动备份（.bak-*）"],
+        note: detail,
+      });
       if (!ok) return;
       log(await flows.applyRefreshPlans(plans));
+      notify(`已更新 ${ready.length} 个 Agent 的模型列表`, "info");
       await persistConfig().catch(() => {});
       for (const a of ["codex", "dsh", "omp", "reasonix", "opencode", "grok", "workbuddy", "codebuddy", "hermes"]) void detectAgentConfigOne(a);
     }),
@@ -4742,12 +4755,7 @@ async function boot(): Promise<void> {
   // (只此一处;此前另有 refreshModelsForActive() 也会拉一次,导致启动时重复请求、日志重复)
   if (config.baseUrl && config.apiKey) {
     void run("自动拉取模型", async () => {
-      logAutoExpand = false; // 启动自动拉取不算「用户操作」:日志保持收起态
-      try {
-        await refreshModelsForActive();
-      } finally {
-        logAutoExpand = true;
-      }
+      await refreshModelsForActive();
     });
   }
   // 首次使用或连接不完整:自动打开连接管理,主界面不摆表单
