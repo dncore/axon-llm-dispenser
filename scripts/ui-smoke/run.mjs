@@ -276,6 +276,10 @@ async function runScenarios(cdp) {
 
   // 启动:自动拉取模型 + Doubao 过滤
   check("启动:自动拉取网关模型并过滤 doubao", await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型'`), await evaluate(`document.getElementById('model-count')?.textContent`));
+  check(
+    "日志面板:启动后默认收起为一行状态条(启动自动拉取不算用户操作)",
+    await waitFor(`document.getElementById('footer')?.dataset.collapsed === '1'`),
+  );
 
   // 左侧模型列表跟随右侧 Agent 选择;点空白/重新拉取还原全量
   await evaluate(`document.querySelector('#tool-claude .tool-name').click()`);
@@ -304,6 +308,21 @@ async function runScenarios(cdp) {
     await waitFor(`document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('models-title-text')?.textContent === '模型列表'`),
   );
 
+  // ---- 模型搜索:按 id / ownedBy 过滤,计数显示「匹配 / 总数」,清空恢复 ----
+  check("模型搜索:输入框存在于模型列表卡片", await evaluate(`!!document.getElementById('model-search')`));
+  await evaluate(`(() => { const s = document.getElementById('model-search'); s.value = 'kimi'; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  check(
+    "模型搜索:按 id 过滤模型列表",
+    await waitFor(`document.querySelectorAll('#models-list .model-row').length === 1 && document.querySelector('#models-list .model-row-id')?.textContent === 'kimi-k3' && document.getElementById('model-count').textContent === '1 / 15 个模型'`),
+  );
+  await evaluate(`(() => { const s = document.getElementById('model-search'); s.value = 'zzz-nope'; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  check("模型搜索:无匹配时给出提示", await waitFor(`document.querySelector('#models-list .log-empty')?.textContent?.includes('没有匹配')`));
+  await evaluate(`(() => { const s = document.getElementById('model-search'); s.value = ''; s.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  check(
+    "模型搜索:清空后恢复全量",
+    await waitFor(`document.querySelectorAll('#models-list .model-row').length === 15 && document.getElementById('model-count').textContent === '15 个模型'`),
+  );
+
   await evaluate(`document.querySelector('#tool-pi .tool-name').click()`);
   check(
     "Pi:按 baseUrl 识别 pi-agent-dispenser 的 provider(名字不同也算已接入)",
@@ -326,7 +345,21 @@ async function runScenarios(cdp) {
     `${layout.length} 行: ` + layout.map((r) => `${r.name} actW=${r.actW} gap=${r.slack} vw=${r.vw}`).join(" | "),
   );
 
-  check("工具列表不再有状态列", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex')`));
+  check("工具列表不再有独立的「状态」列(状态改为行内小标签)", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex') && !!document.getElementById('tool-status-codex')`));
+  check(
+    "工具行:只保留「配置」一个行内主按钮,其余动作(同步/状态/详情/选模)收进「⋯」",
+    await evaluate(`(() => {
+      const g = document.querySelector('#tool-codex .action-grid');
+      const inline = [...g.querySelectorAll('.btn')].filter((b) => !b.classList.contains('btn-more')).map((b) => b.textContent.trim());
+      const menu = document.getElementById('menu-codex');
+      const labels = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim());
+      return inline.length === 1 && inline[0] === '配置' && labels.includes('同步模型列表') && labels.includes('查看配置状态') && labels.includes('编辑配置文件') && labels.includes('选择可见模型');
+    })()`),
+  );
+  check(
+    "工具行:状态小标签反映配置一致性(检测完成后不是「检测中」)",
+    await waitFor(`(() => { const p = document.getElementById('tool-status-codex'); return !!p && p.textContent !== '检测中' && (p.classList.contains('ok') || p.classList.contains('stale') || p.classList.contains('missing') || p.classList.contains('official')); })()`),
+  );
   await evaluate(`document.getElementById('btn-reasonix-more').click()`);
   check(
     "Reasonix「生成」收进更多菜单",
@@ -868,6 +901,36 @@ async function runScenarios(cdp) {
     await waitFor(`document.getElementById('output').classList.contains('raw') && [...document.querySelectorAll('#output .log-block.log-info div')].some((d) => d.textContent.includes('- Codex:'))`),
   );
   check("日志视图:选择落盘(raw)", await waitFor(`JSON.parse(${F("/mock/home/.config/axon/config.json")}).logView === 'raw'`));
+
+  // ---- 日志面板:操作日志自动展开后为 3 行;chevron 展开到半屏 / 再点收起为一行;之后有操作日志再自动展开 ----
+  const footerState = await evaluate(`(() => { const f = document.getElementById('footer'); return { h: f.offsetHeight, collapsed: f.dataset.collapsed }; })()`);
+  check("日志面板:有操作日志后处于展开态(3 行)", footerState.collapsed === "0" && footerState.h > 100, JSON.stringify(footerState));
+  await evaluate(`document.getElementById('btn-expand-log').click()`);
+  check("日志面板:chevron 展开到半屏", await waitFor(`document.getElementById('footer').offsetHeight > ${footerState.h + 60}`));
+  await evaluate(`document.getElementById('btn-expand-log').click()`);
+  check(
+    "日志面板:再点收起为一行",
+    await waitFor(`document.getElementById('footer').dataset.collapsed === '1' && document.getElementById('footer').offsetHeight < 100`),
+  );
+  await evaluate(`document.getElementById('btn-fetch').click()`);
+  check(
+    "日志面板:有操作日志进来时自动展开",
+    await waitFor(`document.getElementById('footer').dataset.collapsed === '0' && document.getElementById('footer').offsetHeight >= ${footerState.h - 5}`),
+  );
+
+  // ---- 右上角设置菜单:调试开关从 header 收进设置弹层 ----
+  check(
+    "header:不再直接暴露调试开关(收进设置菜单)",
+    await evaluate(`![...document.querySelectorAll('.header-right .proxy-title')].some((t) => t.textContent === '调试') && !!document.getElementById('btn-settings')`),
+  );
+  await evaluate(`document.getElementById('btn-settings').click()`);
+  check(
+    "设置菜单:点开后显示调试接口开关",
+    await waitFor(`document.getElementById('settings-pop').classList.contains('open') && !!document.querySelector('#settings-pop #chk-debug')`),
+  );
+  if (SHOT_DIR) await shot("settings.png");
+  await evaluate(`document.body.click()`);
+  check("设置菜单:点外部关闭", await waitFor(`!document.getElementById('settings-pop').classList.contains('open')`));
 
   // ---- 顶部连接管理按钮外观 + 端点折叠区/显示名/ChatGPT 兼容端点 ----
   const chipShape = await evaluate(`(() => {

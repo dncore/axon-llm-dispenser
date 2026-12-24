@@ -43,6 +43,8 @@ const $ = (id: string): El => document.getElementById(id)!;
 
 type ModelRow = { id: string; ownedBy?: string };
 let modelRows: ModelRow[] = [];
+/** 左侧模型列表的搜索词(按 id / ownedBy 过滤;空串 = 不过滤)。 */
+let modelSearchQuery = "";
 
 // 左侧模型列表的「按 Agent 聚焦」状态(点击右侧 Agent 行进入,点空白或重新拉取还原)
 type FocusedAgent = { tool: string; name: string };
@@ -128,6 +130,10 @@ function renderLogAll(): void {
 function log(lines: string[], kind: "info" | "error" = "info"): void {
   const entry: LogEntry = { kind, lines };
   logEntries.unshift(entry);
+  if (footerCollapsed && (logAutoExpand || kind === "error")) {
+    footerCollapsed = false; // 有操作日志进来:自动展开到 3 行
+    setFooterHeight(FOOTER_MIN);
+  }
   const out = $("output");
   out.querySelector(".log-empty")?.remove(); // 有日志后隐藏空提示
   const el = renderLogEntry(entry);
@@ -212,6 +218,16 @@ function build(): void {
     h("label", { class: "row toggle", id: "doubao-filter-row" }, [
       h("input", { id: "chk-exclude-doubao", type: "checkbox", checked: "checked" }),
       h("span", {}, ["过滤 Doubao 系模型"]),
+    ]),
+    h("div", { class: "model-search-row", id: "model-search-row" }, [
+      h("input", {
+        id: "model-search",
+        class: "input model-search-input",
+        type: "search",
+        placeholder: "搜索模型…",
+        "aria-label": "搜索模型",
+        autocomplete: "off",
+      }),
     ]),
     // 选中 Agent 时:配置状态(与状态弹窗同内容)+ 已配置模型编辑器
     h("div", { id: "agent-panel", class: "agent-panel", hidden: "hidden" }, []),
@@ -435,16 +451,17 @@ function toolsHelpContent(): El {
   return h("div", {}, [
     row("package", "安装检测:绿=已检测到 CLI,灰=未检测到(PATH 与常见安装目录)"),
     row("arrow-up", "升级:安装图标变橙色↑表示有新版本,点击按现有安装方式升级;未安装时点击可选官方方式安装"),
-    row("sliders", "配置一致性:绿=与当前网关一致,橙=不一致,灰=未配置"),
+    h("div", { class: "tip-note" }, ["行内状态标签:绿「已接入」= 与当前网关一致;橙「待更新」= 配置与当前连接不一致;灰「未接入」= 尚未写入(点「配置」写入);蓝「官方账号」= Codex 官方模式"]),
     h("div", { class: "tip-note" }, ["状态图标均可点击重新检测;标题行的「升级」按钮为批量升级"]),
     h("div", { class: "tip-note" }, ["Pi 卡片上的橙色 ext 角标 = 更新 Pi 扩展(packages,即点即更;pi 本体无更新时也可单独更新;升级 pi 后也会自动顺带更新扩展)"]),
-    btn("配置", "生成/更新接入配置(写入官方配置文件;文件被外部改动过时自动备份 .bak-*)"),
-    btn("刷新", "仅更新该工具的模型列表,不改 base_url / 密钥 / 默认模型"),
-    btn("选模", "选择 Codex 可见模型(上限 8 个;未选中的只在 models.json 里标为隐藏)"),
-    btn("状态", "查看该工具的配置状态"),
-    btn("还原", "从备份恢复(可重命名/删除/编辑备份内容;「清理自动备份」按文件保留最近 10 个)"),
-    btn("生成", "Reasonix:生成鉴权 Token"),
-    btn("关闭", "Reasonix:关闭鉴权"),
+    btn("配置", "行内主按钮:生成/更新接入配置(写入官方配置文件;文件被外部改动过时自动备份 .bak-*)"),
+    btn("⋯", "更多动作:同步模型列表 / 查看配置状态 / 编辑配置文件 / 选择可见模型 / 从备份还原 等"),
+    btn("同步模型列表", "仅更新该工具的模型列表,不改 base_url / 密钥 / 默认模型"),
+    btn("选择可见模型", "选择 Codex 可见模型(上限 8 个;未选中的只在 models.json 里标为隐藏)"),
+    btn("查看配置状态", "查看该工具的配置状态"),
+    btn("从备份还原", "从备份恢复(可重命名/删除/编辑备份内容;「清理自动备份」按文件保留最近 10 个)"),
+    btn("生成鉴权 Token", "Reasonix:生成鉴权 Token"),
+    btn("关闭鉴权", "Reasonix:关闭鉴权"),
     h("div", { class: "tip-note" }, ["Codex 行右侧的「自建网关 / 官方账号」= 一键切换并写入配置,随后可重启 ChatGPT / Codex 客户端生效"]),
     h("div", { class: "tip-note" }, ["行内「代理」开关:Codex = Responses→Chat 转换(官方账号模式自动隐藏并停用);Claude = Anthropic Messages→Chat 转换,模型按「配置」里的 Claude 模型映射解析(去 [1m]/[200k] 后缀,claude-*-opus/sonnet/haiku 按角色映射)"]),
   ]);
@@ -1108,7 +1125,7 @@ function renderGatewayChip(): void {
   }
 }
 
-/** Header 右侧:当前配置 + 开机自启 + App 更新提示(代理开关已移入 Agent 行)。 */
+/** Header 右侧:当前配置 + 开机自启 + App 更新提示 + 设置菜单(调试接口等低频开关收进去)。 */
 function headerRight(): El {
   return h("div", { class: "header-right" }, [
     gatewayChip(),
@@ -1116,11 +1133,41 @@ function headerRight(): El {
     h("span", { class: "proxy-title" }, ["开机自启"]),
     autostartToggle(),
     h("span", { class: "header-divider" }, []),
-    h("span", { class: "proxy-title" }, ["调试"]),
-    debugToggle(),
-    h("span", { class: "header-divider" }, []),
     appUpdateWidget(),
+    settingsMenu(),
   ]);
+}
+
+/** Header 右上角「设置」:齿轮按钮 + 弹出的小面板(当前只有调试接口开关)。 */
+function settingsMenu(): El {
+  const btn = h(
+    "button",
+    { id: "btn-settings", class: "settings-btn", type: "button", title: "设置", "aria-haspopup": "menu", "aria-expanded": "false" },
+    [icon("config")],
+  );
+  const pop = h("div", { id: "settings-pop", class: "settings-pop", role: "menu" }, [
+    h("div", { class: "settings-row" }, [
+      h("div", { class: "settings-row-text" }, [
+        h("div", { class: "settings-row-title" }, ["调试接口"]),
+        h("div", { class: "settings-row-sub" }, ["本机 127.0.0.1:17324 暴露配置(脱敏)/ 日志 / Agent 状态,供 MCP 读取"]),
+      ]),
+      debugToggle(),
+    ]),
+  ]);
+  const setOpen = (open: boolean): void => {
+    pop.classList.toggle("open", open);
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!pop.classList.contains("open"));
+  });
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => setOpen(false));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setOpen(false);
+  });
+  return h("div", { class: "settings-wrap" }, [btn, pop]);
 }
 
 /** Header 右上:App 自身更新提示(默认隐藏,检测到新版才显示)。 */
@@ -1429,17 +1476,15 @@ const ACTIONS: Record<string, { label: string; menuLabel: string; title: string 
   edit: { label: "详情", menuLabel: "编辑配置文件", title: "查看并编辑该 Agent 的配置文件(带行号与格式校验)" },
 };
 
-/** 行内动作的列顺序:同一类动作永远落在同一列,跨行纵向对齐。 */
-const ACTION_SLOTS = ["config", "refresh", "status", "edit"];
+/** 行内只保留「配置」一个主按钮;其余动作(同步 / 状态 / 详情 / 选模 / 还原等)统一收进「⋯」。
+ *  行内再配一个状态小标签(已接入 / 待更新 / 未接入),一眼能看出每行是否已配置。 */
+const ACTION_SLOTS = ["config"];
 /** 破坏性/低频动作永远收进「⋯」,不随宽度外露(Reasonix 的「生成」也在内)。 */
 const MENU_ONLY = new Set(["restore", "authoff", "token"]);
 
-/** 视口越宽,行内多显示一列;窄屏把低优先级动作收进「⋯」。 */
+/** 行内始终只放 1 列(「配置」);不再随视口宽度外露其它动作。 */
 function actionSlots(): number {
-  const w = window.innerWidth;
-  if (w >= 1280) return 4;
-  if (w >= 1120) return 3;
-  return 2;
+  return 1;
 }
 
 type ToolSpec = {
@@ -1478,6 +1523,8 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
         installIcon(id, name),
         // 配置一致性不再占一列:选中该 Agent 时,状态详情显示在左侧模型卡片顶部
         h("span", { class: "tool-name" }, [name]),
+        // 行内状态小标签:已接入 / 待更新 / 未接入(检测结果由 detectAgentConfigOne 写入)
+        h("span", { class: "tool-status checking", id: `tool-status-${id}` }, ["检测中"]),
         // Pi 扩展角标 / Codex 待重启角标放名字之后,避免把 agent 名与其他行横向错位
         ...(extBadge ? [extBadge] : []),
         ...(restartBadge ? [restartBadge] : []),
@@ -1901,6 +1948,21 @@ async function detectAgentConfigOne(tool: string): Promise<void> {
   try {
     const r = await flows.detectAgentConfig(tool, config);
     if (r.state === "stale") cfgBtn?.classList.add("primary");
+    const pill = document.getElementById(`tool-status-${tool}`);
+    if (pill) {
+      const official = r.mode === "official";
+      const cls = official ? "official" : r.state; // ok / stale / missing
+      pill.classList.remove("checking", "ok", "stale", "missing", "official");
+      pill.classList.add(cls);
+      pill.textContent = official ? "官方账号" : r.state === "ok" ? "已接入" : r.state === "stale" ? "待更新" : "未接入";
+      pill.title = official
+        ? "Codex 当前为官方账号模式(点行内「自建网关 / 官方账号」可切换)"
+        : r.state === "ok"
+          ? "与当前网关一致" + (r.note ? ` · ${r.note}` : "")
+          : r.state === "stale"
+            ? "配置与当前连接不一致,点「配置」更新" + (r.note ? ` · ${r.note}` : "")
+            : "尚未写入该 Agent 的配置,点「配置」写入";
+    }
   } catch {
     // 检测失败不改变按钮状态
   }
@@ -2442,7 +2504,13 @@ function renderFocusedRows(list: El, focused: FocusedAgent): void {
     );
     return;
   }
+  const q = modelSearchQuery;
+  if (q && !focusedDraft.some((id) => id.toLowerCase().includes(q))) {
+    list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
+    return;
+  }
   focusedDraft.forEach((id, index) => {
+    if (q && !id.toLowerCase().includes(q)) return;
     if (focusedEditing?.index === index) {
       const input = h("input", { class: "input model-row-input", type: "text" });
       input.value = focusedEditing.value;
@@ -2571,11 +2639,15 @@ function renderModelsList(): void {
     panel.replaceChildren(...(focused ? [agentPanelEl(focused)] : []));
   }
   list.replaceChildren();
+  const q = modelSearchQuery;
+  const match = (id: string, owner?: string): boolean =>
+    !q || id.toLowerCase().includes(q) || (owner ?? "").toLowerCase().includes(q);
   if (focused) {
     renderFocusedRows(list, focused);
   } else {
-    const rows = modelRows;
-    if (rows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
+    const rows = q ? modelRows.filter((m) => match(m.id, m.ownedBy)) : modelRows;
+    if (modelRows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
+    else if (rows.length === 0) list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
     // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
     const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
     for (const r of rows) {
@@ -2600,7 +2672,11 @@ function renderModelsList(): void {
     }
   }
   const c = document.getElementById("model-count");
-  if (c) c.textContent = focusedLoading ? "读取中…" : `${focused ? focusedDraft.length : modelRows.length} 个模型`;
+  if (c) {
+    if (focusedLoading) c.textContent = "读取中…";
+    else if (focused) c.textContent = q ? `${focusedDraft.filter((id) => id.toLowerCase().includes(q)).length} / ${focusedDraft.length} 个模型` : `${focusedDraft.length} 个模型`;
+    else c.textContent = q ? `${modelRows.filter((m) => match(m.id, m.ownedBy)).length} / ${modelRows.length} 个模型` : `${modelRows.length} 个模型`;
+  }
   // 标题直接体现当前聚焦的 Agent(不再单独放 badge);网关侧的 Doubao 过滤在 Agent 视角不适用
   const title = document.getElementById("models-title-text");
   if (title) {
@@ -3288,7 +3364,10 @@ async function run(label: string, fn: () => Promise<void>): Promise<void> {
 // 底部日志面板:默认 3 行高,展开按钮切到半屏,上边缘拖拽调整高度
 // ---------------------------------------------------------------------------
 
-let FOOTER_MIN = 128; // 兜底默认值;启动时按日志区实际行高重算
+let FOOTER_MIN = 128; // 兜底默认值(3 行);启动时按日志区实际行高重算
+let FOOTER_ONE = 44; // 收起态(1 行)高度;启动时按日志区实际行高重算
+let footerCollapsed = true; // 默认收起成一行状态条;有操作日志进来自动展开到 3 行
+let logAutoExpand = true; // 启动自动拉取那一次日志不自动展开(保持默认的一行状态条)
 
 /** 右列可用高度(终端输出与工具卡片共享;窗口未完成布局时退回窗口高度估算)。 */
 function rightColumnHeight(): number {
@@ -3299,9 +3378,11 @@ function rightColumnHeight(): number {
 
 function setFooterHeight(h: number): void {
   const footer = $("footer");
+  const min = footerCollapsed ? FOOTER_ONE : FOOTER_MIN;
   // 上限:右列高度减去工具卡片的最小可视高度与列间距,避免把工具卡片压没
-  const max = Math.max(FOOTER_MIN, rightColumnHeight() - 220 - 16);
-  footer.style.height = `${Math.min(Math.max(h, FOOTER_MIN), max)}px`;
+  const max = Math.max(min, rightColumnHeight() - 220 - 16);
+  footer.style.height = `${Math.min(Math.max(h, min), max)}px`;
+  footer.dataset.collapsed = footerCollapsed ? "1" : "0";
   syncExpandBtn();
 }
 
@@ -3313,7 +3394,7 @@ function syncExpandBtn(): void {
   btn.title = expanded ? "收起日志面板" : "展开日志面板";
 }
 
-/** 按日志块实际高度计算最小高度(3 条日志),避免跨平台字体/padding 差异。 */
+/** 按日志块实际高度计算收起态(1 行)与展开态(3 行)高度,避免跨平台字体/padding 差异。 */
 function initFooterMin(): void {
   const footer = $("footer");
   const out = $("output");
@@ -3322,8 +3403,10 @@ function initFooterMin(): void {
   out.append(probe);
   const rowH = probe.offsetHeight;
   probe.remove();
-  FOOTER_MIN = overhead + 16 + 3 * rowH + 4; // 16 = 日志区上下 padding,+4 缓冲
-  setFooterHeight(FOOTER_MIN);
+  FOOTER_ONE = overhead + 16 + rowH + 4; // 16 = 日志区上下 padding,+4 缓冲
+  FOOTER_MIN = overhead + 16 + 3 * rowH + 4;
+  footerCollapsed = true;
+  setFooterHeight(FOOTER_ONE);
 }
 
 // ---------------------------------------------------------------------------
@@ -4040,13 +4123,26 @@ function bind(): void {
     if (banner) banner.style.display = "none";
   });
 
+  // 左侧模型列表搜索:按 id / owned_by 即时过滤(网关全量视图与 Agent 聚焦视图都生效)
+  const modelSearchEl = document.getElementById("model-search") as HTMLInputElement | null;
+  modelSearchEl?.addEventListener("input", () => {
+    modelSearchQuery = modelSearchEl.value.trim().toLowerCase();
+    renderModelsList();
+  });
+
   // 底部日志面板:拖拽调高、把手上的 chevron 按钮单击展开/收起、窗口缩放时重新夹紧
   initFooterMin();
   window.addEventListener("resize", () => setFooterHeight($("footer").offsetHeight));
   $("btn-expand-log").addEventListener("pointerdown", (e) => e.stopPropagation()); // 点按钮不触发拖拽
   $("btn-expand-log").addEventListener("click", () => {
     const expanded = $("footer").offsetHeight > FOOTER_MIN + 20;
-    setFooterHeight(expanded ? FOOTER_MIN : Math.floor(rightColumnHeight() / 2));
+    if (expanded) {
+      footerCollapsed = true; // 收起成一行状态条
+      setFooterHeight(FOOTER_ONE);
+    } else {
+      footerCollapsed = false;
+      setFooterHeight(Math.floor(rightColumnHeight() / 2));
+    }
   });
   $("footer-handle").addEventListener("pointerdown", (e) => {
     if ((e.target as HTMLElement).closest("button")) return; // 手柄里的按钮(展开/视图切换)不触发拖拽
@@ -4054,7 +4150,11 @@ function bind(): void {
     const startY = e.clientY;
     const startH = $("footer").offsetHeight;
     document.body.classList.add("footer-dragging");
-    const move = (ev: PointerEvent): void => setFooterHeight(startH + startY - ev.clientY);
+    const move = (ev: PointerEvent): void => {
+      const h = startH + startY - ev.clientY;
+      footerCollapsed = h <= FOOTER_ONE + 10;
+      setFooterHeight(h);
+    };
     const stop = (): void => {
       document.body.classList.remove("footer-dragging");
       window.removeEventListener("pointermove", move);
@@ -4642,7 +4742,12 @@ async function boot(): Promise<void> {
   // (只此一处;此前另有 refreshModelsForActive() 也会拉一次,导致启动时重复请求、日志重复)
   if (config.baseUrl && config.apiKey) {
     void run("自动拉取模型", async () => {
-      await refreshModelsForActive();
+      logAutoExpand = false; // 启动自动拉取不算「用户操作」:日志保持收起态
+      try {
+        await refreshModelsForActive();
+      } finally {
+        logAutoExpand = true;
+      }
     });
   }
   // 首次使用或连接不完整:自动打开连接管理,主界面不摆表单
