@@ -374,7 +374,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   padding-right: 2px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   margin-top: 4px;
 }
 /* 模型勾选工具条:全选 / 全不选 + 已选计数 */
@@ -397,11 +397,18 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .model-row-id { flex: 1; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 左侧模型列表行:勾选框 + 完整 id(永不截断) + 徽标 + 元数据(自动折叠) + ⋯ */
 .model-row-check { flex: 0 0 auto; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-#models-list .model-row { padding: 3px 8px; gap: 6px; overflow: hidden; }
+#models-list .model-row { padding: 0 8px; gap: 5px; overflow: hidden; height: 34px; }
 #models-list .model-row-id { flex: 0 0 auto; overflow: visible; text-overflow: clip; }
 #models-list .model-row.is-unchecked .model-row-id { color: var(--muted); }
-.model-row-meta { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; }
-.mrow-g { flex: 0 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.model-row-meta { display: flex; align-items: center; gap: 5px; margin-left: auto; flex: 0 0 auto; }
+.mrow-g { flex: 0 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+/* 元数据三列定宽(跨行对齐成表格列):上下文/输出 60 | 单价 74 | 供应商 66 */
+.mrow-ctx { width: 60px; }
+.mrow-price { width: 74px; }
+.mrow-owner { width: 66px; overflow: hidden; text-overflow: ellipsis; }
+/* 模型列表里的供应商列按纯文本渲染(去掉标签底色),整列看起来像表格列 */
+#models-list .mrow-owner { background: transparent; padding: 0; border-radius: 0; }
+.mrow-empty { opacity: .55; }
 .model-row-more {
   flex: 0 0 auto;
   display: inline-flex; align-items: center; justify-content: center;
@@ -718,7 +725,6 @@ button:focus:not(:focus-visible) { outline: none; }
 .proxy-toggle input:checked + .proxy-track .proxy-thumb { transform: translateX(12px); }
 .proxy-toggle input:focus-visible + .proxy-track { box-shadow: var(--focus-ring); }
 .proxy-toggle:hover { color: var(--text-2); }
-.tool-extra { display: flex; align-items: center; gap: 8px; }
 
 /* 工具行:Notion 式列表行——无分隔线,悬停时整行浅灰高亮 */
 .tool {
@@ -736,17 +742,20 @@ button:focus:not(:focus-visible) { outline: none; }
    同一列跨行纵向对齐,缺失项留空白占位(空的 grid 单元格) */
 .tool-main {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 64px 54px 196px 76px;
+  /* 图标 | 名字(1fr) | 状态 | 特殊角标 | 账号模式 | 代理开关 | 操作 */
+  grid-template-columns: 30px minmax(0, 1fr) 64px 48px 120px 56px 76px;
   column-gap: 8px;
   align-items: center;
   min-height: 28px;
 }
 .tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-2); }
-.tool-special { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.tool-special, .tool-account-cell, .tool-proxy-cell { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; overflow: hidden; }
+/* 账号模式切换独占一列:不再需要和代理开关之间的右间距 */
+.tool-account-cell .seg { margin-right: 0; }
 /* 行内状态小标签:已接入(绿)/ 待更新(橙)/ 未接入(灰)/ 官方账号(蓝)/ 检测中 */
 .tool-status {
   flex: none;
-  justify-self: start;
+  justify-self: end; /* 状态标签:列内右对齐 */
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   font-size: 11px;
@@ -760,7 +769,6 @@ button:focus:not(:focus-visible) { outline: none; }
 .tool-status.official { background: var(--accent-soft); color: var(--accent); }
 .tool-status.missing { background: var(--tag-neutral); color: var(--muted); }
 .tool-status.checking { background: var(--tag-neutral); color: var(--muted); animation: agent-pulse 1.2s ease-in-out infinite; }
-.tool-extra-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; overflow: hidden; }
 .tool-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; justify-content: flex-end; }
 /* 动作列:同一动作类型固定在同一列(列数与列宽由渲染时的 grid-template 决定) */
 .action-grid { display: grid; align-items: center; gap: 4px; }

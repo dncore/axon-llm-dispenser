@@ -254,12 +254,12 @@ function build(): void {
       ]),
     ]),
     h("div", { class: "card-body" }, [
-      toolCard("claude", "Claude Code", ["config", "detail", "restore"], claudeProxySwitch()),
+      toolCard("claude", "Claude Code", ["config", "detail", "restore"], { proxy: claudeProxySwitch() }),
       toolCard(
         "codex",
         "Codex",
         ["config", "detail", "refresh", "models", "restore"],
-        h("div", { class: "tool-extra" }, [codexAccountToggle(), codexProxySwitch()]),
+        { account: codexAccountToggle(), proxy: codexProxySwitch() },
       ),
       toolCard("dsh", "DeepSeek Harness (dsh)", ["config", "detail", "refresh", "restore"]),
       toolCard("pi", "Pi agent", ["config", "detail", "restore"]),
@@ -1557,7 +1557,10 @@ type ToolSpec = {
   id: string;
   name: string;
   actions: string[];
-  extra: El | null;
+  /** ⑤ 账号模式切换(Codex 独有)。 */
+  account: El | null;
+  /** ⑥ 代理开关(Claude / Codex)。 */
+  proxy: El | null;
   grid?: El;
   menu?: El;
   more?: El;
@@ -1570,9 +1573,20 @@ let actionResizeTimer = 0;
 /** 桌面应用(无 CLI 可检测):不参与安装/升级检测,只做配置一致性检测。 */
 const DESKTOP_TOOLS = new Set(["workbuddy", "codebuddy"]);
 
-function toolCard(id: string, name: string, actions: string[], extra?: El | null): El {
+function toolCard(
+  id: string,
+  name: string,
+  actions: string[],
+  extras?: { account?: El | null; proxy?: El | null },
+): El {
   // 每个 Agent 都带「详情」:打开其配置文件的编辑器(行号 + 格式校验)
-  const spec: ToolSpec = { id, name, actions: [...actions.filter((a) => a !== "edit"), "edit"], extra: extra ?? null };
+  const spec: ToolSpec = {
+    id,
+    name,
+    actions: [...actions.filter((a) => a !== "edit"), "edit"],
+    account: extras?.account ?? null,
+    proxy: extras?.proxy ?? null,
+  };
   toolSpecs.push(spec);
   const extBadge =
     id === "pi"
@@ -1582,9 +1596,9 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
     id === "codex"
       ? h("button", { id: "codex-restart-badge", class: "agent-restart-badge", type: "button", style: "display:none", title: "点击重启 ChatGPT" }, ["待重启"])
       : null;
-  // 每行是同一套定宽列网格(跨行纵向对齐):
-  // ① 图标 ② 名字 ③ 接入状态 ④ 特殊角标(pi ext / codex 待重启) ⑤ 额外控件(代理/账号模式) ⑥ 操作按钮
-  // 缺失项留空白占位;多出来的控件统一放最后一列前(右对齐)。
+  // 每行是同一套定宽列网格(跨行纵向对齐、右侧几列一律右对齐):
+  // ① 图标 ② 名字(占剩余宽度) ③ 接入状态 ④ 特殊角标(pi ext / codex 待重启)
+  // ⑤ 账号模式切换(Codex) ⑥ 代理开关 ⑦ 操作按钮;缺失项留空白占位。
   const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
       // ① 安装状态:Agent 品牌图标 + 右下角角标(桌面应用无 CLI 检测,不显示角标)
@@ -1627,9 +1641,10 @@ function renderToolActions(spec: ToolSpec, row?: El): void {
     );
     spec.grid = h("div", { class: "action-grid" }, []);
     bindToolMenu(spec.more, spec.menu);
-    // ⑤ 额外控件列(账号模式/代理开关;缺失的行留空占位)+ ⑥ 操作按钮列
+    // ⑤ 账号模式列 + ⑥ 代理开关列(缺失的行留空占位)+ ⑦ 操作按钮列
     (host.querySelector(".tool-main") as El).append(
-      h("div", { class: "tool-extra-cell" }, spec.extra ? [spec.extra] : []),
+      h("div", { class: "tool-account-cell" }, spec.account ? [spec.account] : []),
+      h("div", { class: "tool-proxy-cell" }, spec.proxy ? [spec.proxy] : []),
       h("div", { class: "tool-actions" }, [spec.grid]),
     );
     host.append(spec.menu);
@@ -2865,21 +2880,24 @@ function selectAllModels(on: boolean): void {
   schedulePersistConfig();
 }
 
-/** 单行:勾选框 + 模型 id(永不截断) + 徽标 + 元数据(供应商 / 单价 / 上下文) + 「⋯」详情。 */
-function modelRowEl(r: ModelRow, showOwner: boolean): El {
+/** 单行:勾选框 + 模型 id(永不截断) + 徽标 + 元数据列(上下文/输出 | 单价 | 供应商,定宽对齐) + 「⋯」详情。 */
+function modelRowEl(r: ModelRow): El {
   const meta = resolveModelMeta(r.id);
   const checked = isModelSelected(r.id);
   const box = h("input", { type: "checkbox", class: "model-row-check", "aria-label": `勾选 ${r.id}` }) as HTMLInputElement;
   box.checked = checked;
   box.addEventListener("change", () => setModelSelected(r.id, box.checked));
 
-  const groups: El[] = [];
-  groups.push(h("span", { class: "mrow-g mrow-ctx" }, [`${fmtTokensCompact(meta.contextWindow)}/${fmtTokensCompact(meta.maxTokens)}`]));
+  // 三列定宽(对齐成表格列):上下文/输出 | 单价 | 供应商;缺值用「—」占位保持列对齐
   const c = meta.cost;
-  if (c.input > 0 || c.output > 0) {
-    groups.push(h("span", { class: "mrow-g mrow-price" }, [`$${fmtPrice(c.input)}/$${fmtPrice(c.output)}`]));
-  }
-  if (showOwner) groups.push(h("span", { class: "mrow-g model-row-owner" }, [r.ownedBy ?? "—"]));
+  const hasCost = c.input > 0 || c.output > 0;
+  const ctxText = `${fmtTokensCompact(meta.contextWindow)}/${fmtTokensCompact(meta.maxTokens)}`;
+  const priceText = hasCost ? `$${fmtPrice(c.input)}/$${fmtPrice(c.output)}` : "—";
+  const groups: El[] = [
+    h("span", { class: "mrow-g mrow-ctx", title: `上下文 ${meta.contextWindow.toLocaleString("en-US")} / 最大输出 ${meta.maxTokens.toLocaleString("en-US")} tokens` }, [ctxText]),
+    h("span", { class: `mrow-g mrow-price${hasCost ? "" : " mrow-empty"}`, title: hasCost ? `输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)` : "无单价元数据" }, [priceText]),
+    h("span", { class: `mrow-g mrow-owner model-row-owner${r.ownedBy ? "" : " mrow-empty"}`, title: r.ownedBy ? `供应商 ${r.ownedBy}` : "未知供应商" }, [r.ownedBy ?? "—"]),
+  ];
 
   const more = h("button", { class: "model-row-more", type: "button", "aria-label": `${r.id} 的模型详情` }, ["⋯"]);
   const tip = (): El => modelInfoTip(r, meta);
@@ -2921,9 +2939,8 @@ function renderModelsList(): void {
   const rows = q ? modelRows.filter((m) => match(m.id, m.ownedBy)) : modelRows;
   if (modelRows.length === 0) list.append(h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"]));
   else if (rows.length === 0) list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
-  // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
-  const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
-  for (const r of rows) list.append(modelRowEl(r, showOwner));
+  // 供应商列始终保留(像表格一样跨行对齐)
+  for (const r of rows) list.append(modelRowEl(r));
   const c = document.getElementById("model-count");
   if (c) c.textContent = q ? `${rows.length} / ${modelRows.length} 个模型` : `${modelRows.length} 个模型`;
   const title = document.getElementById("models-title-text");

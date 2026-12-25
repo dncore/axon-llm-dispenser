@@ -439,8 +439,29 @@ async function runScenarios(cdp) {
   await evaluate(dragResizer(leftEdge + 468));
   await evaluate(`(() => { window.__MOCK__.modelOwners = {}; document.getElementById('btn-fetch').click(); return true; })()`);
   check(
-    "还原:宽度 468、owner 标签消失(归属方一致),宽度落盘完成",
-    await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 468 && document.querySelectorAll('#models-list .model-row-owner').length === 0 && JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 468`),
+    "还原:宽度 468 且宽度落盘完成;供应商列始终显示(表格对齐)",
+    await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 468 && document.querySelectorAll('#models-list .model-row-owner').length === 15 && JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 468`),
+  );
+  // 模型行:行高 ≥30px;元数据三列(上下文/输出、单价、供应商)定宽跨行对齐
+  const tableInfo = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
+    const xs = (sel) => [...new Set(rows.map((r) => { const el = r.querySelector(sel); return el ? Math.round(el.getBoundingClientRect().x) : null; }))];
+    const rs = (sel) => [...new Set(rows.map((r) => { const el = r.querySelector(sel); return el ? Math.round(el.getBoundingClientRect().right) : null; }))];
+    const widths = (sel) => [...new Set(rows.map((r) => { const el = r.querySelector(sel); return el ? Math.round(el.getBoundingClientRect().width) : null; }))];
+    return {
+      rowHeights: [...new Set(rows.map((r) => Math.round(r.getBoundingClientRect().height)))],
+      ctxX: xs('.mrow-ctx'), priceX: xs('.mrow-price'), ownerX: xs('.mrow-owner'),
+      ctxW: widths('.mrow-ctx'), priceW: widths('.mrow-price'), ownerW: widths('.mrow-owner'),
+      ctxR: rs('.mrow-ctx'), priceR: rs('.mrow-price'), ownerR: rs('.mrow-owner'),
+    };
+  })()`);
+  check(
+    "模型列表:行高≥30px,元数据/供应商三列定宽、跨行 x/右缘对齐(类似 table)",
+    tableInfo.rowHeights.length === 1 && tableInfo.rowHeights[0] >= 30 &&
+      tableInfo.ctxX.length === 1 && tableInfo.priceX.length === 1 && tableInfo.ownerX.length === 1 &&
+      tableInfo.ctxW.length === 1 && tableInfo.priceW.length === 1 && tableInfo.ownerW.length === 1 &&
+      tableInfo.ctxR.length === 1 && tableInfo.priceR.length === 1 && tableInfo.ownerR.length === 1,
+    JSON.stringify(tableInfo),
   );
   await sleep(350); // 等勾选/宽度的防抖落盘结束,后续「不写盘」断言不受干扰
 
@@ -466,25 +487,62 @@ async function runScenarios(cdp) {
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
     const b = (sel) => { const el = t.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), r: Math.round(r.right), w: Math.round(r.width), y: Math.round(r.y), h: Math.round(r.height) }; };
     const body = t.closest('.card-body').getBoundingClientRect();
-    const name = b('.tool-name'), status = b('.tool-status'), special = b('.tool-special'), extra = b('.tool-extra-cell'), act = b('.tool-actions'), cfg = b('[id$="-config"]'), more = b('.btn-more');
+    const name = b('.tool-name'), status = b('.tool-status'), special = b('.tool-special'), account = b('.tool-account-cell'), proxy = b('.tool-proxy-cell'), act = b('.tool-actions'), cfg = b('[id$="-config"]'), more = b('.btn-more');
     return {
       id: t.id, row: Math.round(t.getBoundingClientRect().height),
-      name, status, special, extra, act, cfg, more,
+      name, status, special, account, proxy, act, cfg, more,
       sameLine: Math.abs(status.y - name.y) < 16 && Math.abs(act.y - name.y) < 16,
       overflow: Math.round(act.r - body.right), vw: innerWidth,
     };
   }))()`);
   check(
-    "布局:工具行各列跨行对齐(名字/状态/特殊/额外/操作)且不溢出卡片",
+    "布局:工具行 7 列跨行对齐且右对齐(状态/特殊/账号/代理/操作)+ 不溢出卡片",
     layout.length > 0 && layout.every((r) => r.sameLine && r.overflow <= 0) &&
       new Set(layout.map((r) => r.name.x)).size === 1 &&
-      new Set(layout.map((r) => r.status.x)).size === 1 &&
-      new Set(layout.map((r) => r.special.x)).size === 1 &&
-      new Set(layout.map((r) => r.extra.x)).size === 1 &&
+      new Set(layout.map((r) => r.status.r)).size === 1 &&
+      new Set(layout.map((r) => r.special.r)).size === 1 &&
+      new Set(layout.map((r) => r.account.r)).size === 1 &&
+      new Set(layout.map((r) => r.proxy.r)).size === 1 &&
       new Set(layout.map((r) => r.cfg.x)).size === 1 &&
       new Set(layout.map((r) => r.more.x)).size === 1 &&
-      new Set(layout.map((r) => r.row)).size === 1,
-    `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} status.x=${[...new Set(layout.map((r) => r.status.x))]} cfg.x=${[...new Set(layout.map((r) => r.cfg.x))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
+      new Set(layout.map((r) => r.row)).size === 1 &&
+      layout.every((r) => r.status.r <= r.special.x && r.special.r <= r.account.x && r.account.r <= r.proxy.x && r.proxy.r <= r.act.x),
+    `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} status.r=${[...new Set(layout.map((r) => r.status.r))]} special.r=${[...new Set(layout.map((r) => r.special.r))]} account.r=${[...new Set(layout.map((r) => r.account.r))]} proxy.r=${[...new Set(layout.map((r) => r.proxy.r))]} cfg.x=${[...new Set(layout.map((r) => r.cfg.x))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
+  );
+  const ctrlAlign = await evaluate(`(() => {
+    const right = (el) => el ? Math.round(el.getBoundingClientRect().right) : null;
+    const c = document.querySelector('#tool-claude');
+    const x = document.querySelector('#tool-codex');
+    const cellR = (row, sel) => Math.round(row.querySelector(sel).getBoundingClientRect().right);
+    return {
+      claudeProxy: right(c.querySelector('.proxy-toggle')), codexProxy: right(x.querySelector('.proxy-toggle')),
+      claudeProxyCell: cellR(c, '.tool-proxy-cell'), codexProxyCell: cellR(x, '.tool-proxy-cell'),
+      seg: right(x.querySelector('#codex-account-seg')), codexAccountCell: cellR(x, '.tool-account-cell'),
+      claudeAccEmpty: c.querySelector('.tool-account-cell').childElementCount,
+      dshProxyEmpty: document.querySelector('#tool-dsh .tool-proxy-cell').childElementCount,
+    };
+  })()`);
+  const badgeAlign = await evaluate(`(() => {
+    const right = (el) => Math.round(el.getBoundingClientRect().right);
+    const cellR = (rowSel) => Math.round(document.querySelector(rowSel + ' .tool-special').getBoundingClientRect().right);
+    const ext = document.getElementById('agent-ext-pi');
+    const rb = document.getElementById('codex-restart-badge');
+    ext.style.display = ''; rb.style.display = '';
+    const res = { ext: right(ext), extCell: cellR('#tool-pi'), restart: right(rb), restartCell: cellR('#tool-codex') };
+    ext.style.display = 'none'; rb.style.display = 'none';
+    return res;
+  })()`);
+  check(
+    "工具行:pi ext / codex 待重启角标在特殊列右对齐",
+    badgeAlign.ext === badgeAlign.extCell && badgeAlign.restart === badgeAlign.restartCell,
+    JSON.stringify(badgeAlign),
+  );
+  check(
+    "工具行:代理开关/账号模式各自独立一列并右对齐(空单元格占位)",
+    ctrlAlign.claudeProxy === ctrlAlign.claudeProxyCell && ctrlAlign.codexProxy === ctrlAlign.codexProxyCell &&
+      ctrlAlign.claudeProxy === ctrlAlign.codexProxy && ctrlAlign.seg === ctrlAlign.codexAccountCell &&
+      ctrlAlign.claudeAccEmpty === 0 && ctrlAlign.dshProxyEmpty === 0,
+    JSON.stringify(ctrlAlign),
   );
 
   check("工具列表不再有独立的「状态」列(状态改为行内小标签)", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex') && !!document.getElementById('tool-status-codex')`));
@@ -582,7 +640,7 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 
   // 信息密度:Codex 账号模式并入行内操作区;模型归属方一致时不重复打标签
-  check("布局:Codex 账号模式在行内额外控件列", await evaluate(`!!document.querySelector('#codex-account-seg')?.closest('.tool-extra-cell')`));
+  check("布局:Codex 账号模式在独立账号列", await evaluate(`!!document.querySelector('#codex-account-seg')?.closest('.tool-account-cell')`));
   check(
     "Codex 账号模式:radio 语义且选中项与配置一致",
     await evaluate(`(() => {
@@ -590,7 +648,7 @@ async function runScenarios(cdp) {
       return g?.getAttribute('role') === 'radiogroup' && g.querySelector('input[type=radio]:checked')?.value === 'custom';
     })()`),
   );
-  check("模型列表:归属方一致时不显示 owner 标签", await evaluate(`document.querySelectorAll('#models-list .model-row-owner').length === 0`));
+  check("模型列表:供应商列始终显示(table 对齐,值一致时也保留)", await evaluate(`document.querySelectorAll('#models-list .model-row-owner').length === 15`));
 
   // 「配置」超上限 → 自动弹选择框
   await evaluate(`document.getElementById('btn-codex-config').click()`);
