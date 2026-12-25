@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyProfile,
   blankProfile,
   cloneConfig,
   credentialKey,
@@ -172,6 +173,37 @@ describe("serializeAppConfig", () => {
     const out = serializeAppConfig(cfg);
     expect(out.knownProviders).toEqual([]);
     expect(out.provider).toBe("");
+  });
+});
+
+describe("模型勾选与侧边栏宽度(selectedModels / modelsPaneWidth)", () => {
+  it("selectedModels 为空数组也要保留(全不选 ≠ 未设置)", () => {
+    const cfg = migrateAppConfig({ provider: "axon", baseUrl: "https://gw/v1", apiKey: "k", selectedModels: [] });
+    expect(cfg.selectedModels).toEqual([]);
+    const out = serializeAppConfig(cfg);
+    expect(out.selectedModels).toEqual([]);
+    expect(migrateAppConfig(out).selectedModels).toEqual([]);
+    // 未设置时保持 undefined(= 全选语义)
+    expect(migrateAppConfig({ provider: "axon" }).selectedModels).toBeUndefined();
+  });
+
+  it("selectedModels 跟着 profile 切换,modelsPaneWidth 落在顶层", () => {
+    const cfg = migrateAppConfig({
+      profiles: [
+        { id: "p1", provider: "a", baseUrl: "https://a/v1", apiKey: "k1", selectedModels: ["m1"], models: [{ id: "m1" }, { id: "m2" }] },
+        { id: "p2", provider: "b", baseUrl: "https://b/v1", apiKey: "k2", selectedModels: ["m2"] },
+      ],
+      activeProfileId: "p1",
+      modelsPaneWidth: 520,
+    });
+    expect(cfg.selectedModels).toEqual(["m1"]);
+    expect(cfg.modelsPaneWidth).toBe(520);
+    const out = serializeAppConfig(cfg);
+    expect(out.modelsPaneWidth).toBe(520);
+    expect((out.profiles as Array<Record<string, unknown>>)[0].selectedModels).toEqual(["m1"]);
+    const switched = applyProfile(cfg, "p2");
+    expect(switched.selectedModels).toEqual(["m2"]);
+    expect(switched.models).toBeUndefined();
   });
 });
 

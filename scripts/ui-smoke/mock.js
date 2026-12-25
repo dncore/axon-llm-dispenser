@@ -113,7 +113,7 @@
     },
     write_file: (a) => {
       state.fs[a.path] = a.content;
-      state.writes.push({ path: a.path, content: a.content, mode: a.mode ?? null });
+      state.writes.push({ path: a.path, content: a.content, mode: a.mode ?? null, t: Date.now() });
       return null;
     },
     chmod: () => null,
@@ -145,7 +145,8 @@
     probe_images_endpoint: () => ({ ok: true, status: 405, message: "路由存在,生成走 POST", sample: null }),
     fetch_models: () => {
       state.fetchModelsCalls = (state.fetchModelsCalls || 0) + 1;
-      return GATEWAY_MODELS.map((id) => ({ id, ownedBy: "mock" }));
+      // 归属方默认全一致(mock);个别用例可用 __MOCK__.modelOwners 覆盖某几项测多归属方布局
+      return GATEWAY_MODELS.map((id) => ({ id, ownedBy: (state.modelOwners && state.modelOwners[id]) || "mock" }));
     },
     list_desktop_clients: () => state.desktopClients,
     restart_desktop_clients: () => {

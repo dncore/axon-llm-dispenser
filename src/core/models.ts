@@ -370,6 +370,11 @@ function applyGatewayOverlay(model: ResolvedModel): void {
   }
 }
 
+/** 单个模型的完整元数据(已知表精确值,未知模型按 id 正则推断;含 cost 价格)。 */
+export function resolveModelMeta(id: string): ResolvedModel {
+  return resolveModel(id);
+}
+
 /** 把模型 id 列表解析为完整元数据(已知模型精确规格,未知模型按 id 正则推断)。 */
 export function buildResolvedModels(ids: string[]): ResolvedModel[] {
   return ids.map((id) => resolveModel(id)).sort((a, b) => a.id.localeCompare(b.id));

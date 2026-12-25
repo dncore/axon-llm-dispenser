@@ -8,7 +8,7 @@ import { AGENT_CLIS } from "./core/agents";
 import { AGENT_LOGOS } from "./agent-icons";
 import { BACKUP_KEEP_AUTO } from "./core/backup";
 import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
-import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
+import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel, resolveModelMeta, type ResolvedModel } from "./core/models";
 import { CODX_MAX_LISTED_MODELS, CODX_PROXY_CONVERT_PATTERN, CODX_PROXY_DEFAULT_PORT } from "./core/codex";
 import { maskToken, parseJsonc } from "./core/util";
 import { MCP_DEEPSEEK_SERVER, MCP_IMAGE_SERVER } from "./core/mcp";
@@ -230,6 +230,11 @@ function build(): void {
         autocomplete: "off",
       }),
     ]),
+    h("div", { class: "model-select-row", id: "model-select-row" }, [
+      h("button", { id: "btn-models-all", class: "btn btn-tool", type: "button", title: "勾选全部模型" }, ["全选"]),
+      h("button", { id: "btn-models-none", class: "btn btn-tool", type: "button", title: "取消勾选全部模型" }, ["全不选"]),
+      h("span", { id: "model-selected-info", class: "hint model-selected-info" }, []),
+    ]),
     h("div", { id: "models-list", class: "models-list" }, [h("div", { class: "log-empty" }, ["填写网关后点「重新拉取」获取模型列表"])]),
     h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
@@ -294,7 +299,16 @@ function build(): void {
 
     // 主界面:左列模型列表一到底部;右列工具接入 + MCP 卡片
     h("main", { class: "main" }, [
-      h("div", { class: "col col-models" }, [modelsCard]),
+      h("div", { class: "col col-models", id: "col-models" }, [modelsCard]),
+      h("div", {
+        id: "col-resizer",
+        class: "col-resizer",
+        role: "separator",
+        "aria-orientation": "vertical",
+        "aria-label": "拖动调整模型列表宽度",
+        tabindex: "0",
+        title: "拖动调整模型列表宽度",
+      }, []),
       h("div", { class: "col col-right" }, [toolsCard, mcpCard()]),
     ]),
     // 运行日志不常驻界面:平时放在 hidden host 里,右上角设置菜单「运行日志」打开弹窗时移入
@@ -1568,19 +1582,19 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
     id === "codex"
       ? h("button", { id: "codex-restart-badge", class: "agent-restart-badge", type: "button", style: "display:none", title: "点击重启 ChatGPT" }, ["待重启"])
       : null;
+  // 每行是同一套定宽列网格(跨行纵向对齐):
+  // ① 图标 ② 名字 ③ 接入状态 ④ 特殊角标(pi ext / codex 待重启) ⑤ 额外控件(代理/账号模式) ⑥ 操作按钮
+  // 缺失项留空白占位;多出来的控件统一放最后一列前(右对齐)。
   const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
-      h("div", { class: "tool-left" }, [
-        // 安装状态:Agent 品牌图标 + 右下角角标(桌面应用无 CLI 检测,不显示角标)
-        installIcon(id, name),
-        // 配置一致性不再占一列:靠名字后的行内状态小标签表示(详情在「⋯ → 详情」弹窗)
-        h("span", { class: "tool-name" }, [name]),
-        // 行内状态小标签:已接入 / 待更新 / 未接入(检测结果由 detectAgentConfigOne 写入)
-        h("span", { class: "tool-status checking", id: `tool-status-${id}` }, ["检测中"]),
-        // Pi 扩展角标 / Codex 待重启角标放名字之后,避免把 agent 名与其他行横向错位
-        ...(extBadge ? [extBadge] : []),
-        ...(restartBadge ? [restartBadge] : []),
-      ]),
+      // ① 安装状态:Agent 品牌图标 + 右下角角标(桌面应用无 CLI 检测,不显示角标)
+      installIcon(id, name),
+      // ② 名字
+      h("span", { class: "tool-name" }, [name]),
+      // ③ 行内状态小标签:已接入 / 待更新 / 未接入(检测结果由 detectAgentConfigOne 写入)
+      h("span", { class: "tool-status checking", id: `tool-status-${id}` }, ["检测中"]),
+      // ④ 特殊角标独占一列:Pi 扩展 / Codex 待重启;其它行留空占位
+      h("span", { class: "tool-special" }, [...(extBadge ? [extBadge] : []), ...(restartBadge ? [restartBadge] : [])]),
     ]),
   ]);
   if (restartBadge) {
@@ -1613,9 +1627,10 @@ function renderToolActions(spec: ToolSpec, row?: El): void {
     );
     spec.grid = h("div", { class: "action-grid" }, []);
     bindToolMenu(spec.more, spec.menu);
-    // 额外控件(账号模式/代理开关)与动作区同一行,固定在列网格左侧
+    // ⑤ 额外控件列(账号模式/代理开关;缺失的行留空占位)+ ⑥ 操作按钮列
     (host.querySelector(".tool-main") as El).append(
-      h("div", { class: "tool-actions" }, [...(spec.extra ? [spec.extra] : []), spec.grid]),
+      h("div", { class: "tool-extra-cell" }, spec.extra ? [spec.extra] : []),
+      h("div", { class: "tool-actions" }, [spec.grid]),
     );
     host.append(spec.menu);
   }
@@ -2359,6 +2374,7 @@ function fillForm(cfg: bridge.AppConfig): void {
 /** 保存配置;provider 名顺带记进 knownProviders(改名后仍能认出并清理自家残留)。 */
 async function persistConfig(): Promise<string> {
   config = appcfg.rememberProvider(config);
+  config = appcfg.syncActiveProfile(config); // 顶层视图 → profiles(内存同步,后续 applyProfile 不回退)
   return await bridge.saveAppConfig(config);
 }
 
@@ -2379,8 +2395,13 @@ async function refreshModelsForActive(): Promise<string[] | null> {
   return ids;
 }
 
+/** 当前勾选的模型 id(顺序跟 modelRows 一致);config.selectedModels 未设置 = 全选。 */
+function isModelSelected(id: string): boolean {
+  return !config.selectedModels || config.selectedModels.includes(id);
+}
+
 function readModelIds(): string[] {
-  return modelRows.map((r) => r.id);
+  return modelRows.filter((r) => isModelSelected(r.id)).map((r) => r.id);
 }
 
 /** 各 Agent 的配置状态原始输出(左侧状态区与状态弹窗同源)。 */
@@ -2735,7 +2756,161 @@ async function saveFocusedModels(): Promise<void> {
   }
 }
 
-/** 渲染左侧模型列表:始终是网关模型列表(可按搜索框过滤)。 */
+/** 紧凑 token 数:1,000,000 → 1M;131072(128×1024) → 128K;384000 → 384K(十进制整千)。 */
+function fmtTokensCompact(n: number): string {
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (n >= 1000) {
+    const k = n / 1024;
+    // 二进制口径的常见窗口(16K/32K/64K/128K/256K/512K → 2 的幂):131072 显示 128K 而不是 131K
+    if (Number.isInteger(k) && (k & (k - 1)) === 0) return `${k}K`;
+    return `${Math.round(n / 1000)}K`;
+  }
+  return String(n);
+}
+
+/** 单价紧凑显示:去掉多余的 0(1.74 → 1.74, 0.145 → 0.145)。 */
+function fmtPrice(n: number): string {
+  if (Number.isInteger(n)) return String(n);
+  return String(+n.toFixed(n < 0.01 ? 4 : 3));
+}
+
+/** 模型行的「⋯」悬浮详情:完整规格(上下文 / 输出 / 单价 / 缓存 / 能力)。 */
+function modelInfoTip(r: ModelRow, m: ResolvedModel): El {
+  const kv = (k: string, v: string): El =>
+    h("div", { class: "tip-row" }, [h("span", { class: "tip-key tip-key-wide" }, [k]), h("span", {}, [v])]);
+  const c = m.cost;
+  const rows: El[] = [kv("模型 id", r.id)];
+  if (m.name && m.name !== r.id) rows.push(kv("名称", m.name));
+  if (r.ownedBy) rows.push(kv("供应商", r.ownedBy));
+  rows.push(kv("上下文", `${m.contextWindow.toLocaleString("en-US")} tokens`));
+  rows.push(kv("最大输出", `${m.maxTokens.toLocaleString("en-US")} tokens`));
+  if (c.input > 0 || c.output > 0) rows.push(kv("单价", `输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)`));
+  if (c.cacheRead > 0 || c.cacheWrite > 0) rows.push(kv("缓存单价", `读 $${fmtPrice(c.cacheRead)} / 写 $${fmtPrice(c.cacheWrite)}`));
+  rows.push(kv("能力", `${m.reasoning ? "支持推理" : "非推理"} · 输入 ${m.input.join(" + ")}`));
+  if (!isKnownModel(r.id)) rows.push(h("div", { class: "tip-note" }, ["未命中模型元数据表,以上规格按 id 推断"]));
+  return h("div", { class: "tip-sections" }, [h("div", { class: "tip-sec" }, rows)]);
+}
+
+/** 一行放不下时按「供应商 → 单价 → 上下文元数据」顺序自动折叠(模型 id 永远完整展示);
+    仍放不下再把状态徽标(new / 无思考)收起。 */
+function collapseModelRowMeta(): void {
+  const list = document.getElementById("models-list");
+  if (!list) return;
+  const hideOrder = [".model-row-owner", ".mrow-price", ".mrow-ctx"];
+  for (const row of list.querySelectorAll<HTMLElement>(".model-pick-row")) {
+    const groups = [...row.querySelectorAll<HTMLElement>(".mrow-g")];
+    for (const g of groups) g.style.display = "";
+    if (row.scrollWidth <= row.clientWidth) continue;
+    for (const sel of hideOrder) {
+      const g = row.querySelector<HTMLElement>(sel);
+      if (!g) continue;
+      g.style.display = "none";
+      if (row.scrollWidth <= row.clientWidth) break;
+    }
+    if (row.scrollWidth > row.clientWidth) {
+      row.querySelectorAll<HTMLElement>(".model-row-new, .model-row-warn").forEach((b) => (b.style.display = "none"));
+    }
+  }
+}
+
+/** 勾选状态变化后的界面同步(不改 DOM 结构,避免重建列表丢滚动位置)。 */
+function syncModelSelectionUi(): void {
+  const total = modelRows.length;
+  const sel = readModelIds().length;
+  const info = document.getElementById("model-selected-info");
+  if (info) info.textContent = total > 0 ? `已选 ${sel} / ${total}` : "";
+  const allBtn = document.getElementById("btn-models-all") as HTMLButtonElement | null;
+  const noneBtn = document.getElementById("btn-models-none") as HTMLButtonElement | null;
+  if (allBtn) allBtn.disabled = total === 0 || sel === total;
+  if (noneBtn) noneBtn.disabled = sel === 0;
+  document.querySelectorAll<HTMLElement>("#models-list .model-pick-row").forEach((row) => {
+    const on = isModelSelected(row.dataset.modelId ?? "");
+    row.classList.toggle("is-unchecked", !on);
+    const box = row.querySelector<HTMLInputElement>(".model-row-check");
+    if (box && box.checked !== on) box.checked = on;
+  });
+}
+
+let modelsPersistTimer = 0;
+/** 勾选/宽度这类高频 UI 偏好:防抖落盘,不打断操作。 */
+function schedulePersistConfig(): void {
+  window.clearTimeout(modelsPersistTimer);
+  modelsPersistTimer = window.setTimeout(() => void persistConfig().catch(() => {}), 200);
+}
+
+/** 写入选中的模型:顶层 + 当前 profile 副本立即同步(防抖落盘前 applyProfile 也不会回退)。 */
+function setSelectedModels(next: string[] | undefined): void {
+  config.selectedModels = next;
+  const p = config.profiles.find((x) => x.id === config.activeProfileId);
+  if (p) p.selectedModels = next ? [...next] : undefined;
+}
+
+/** 勾选/取消勾选一个模型(不重建列表)。 */
+function setModelSelected(id: string, on: boolean): void {
+  const next = new Set(readModelIds());
+  if (on) next.add(id);
+  else next.delete(id);
+  setSelectedModels(modelRows.filter((r) => next.has(r.id)).map((r) => r.id));
+  syncModelSelectionUi();
+  schedulePersistConfig();
+}
+
+/** 全选 / 全不选。 */
+function selectAllModels(on: boolean): void {
+  setSelectedModels(on ? modelRows.map((r) => r.id) : []);
+  syncModelSelectionUi();
+  schedulePersistConfig();
+}
+
+/** 单行:勾选框 + 模型 id(永不截断) + 徽标 + 元数据(供应商 / 单价 / 上下文) + 「⋯」详情。 */
+function modelRowEl(r: ModelRow, showOwner: boolean): El {
+  const meta = resolveModelMeta(r.id);
+  const checked = isModelSelected(r.id);
+  const box = h("input", { type: "checkbox", class: "model-row-check", "aria-label": `勾选 ${r.id}` }) as HTMLInputElement;
+  box.checked = checked;
+  box.addEventListener("change", () => setModelSelected(r.id, box.checked));
+
+  const groups: El[] = [];
+  groups.push(h("span", { class: "mrow-g mrow-ctx" }, [`${fmtTokensCompact(meta.contextWindow)}/${fmtTokensCompact(meta.maxTokens)}`]));
+  const c = meta.cost;
+  if (c.input > 0 || c.output > 0) {
+    groups.push(h("span", { class: "mrow-g mrow-price" }, [`$${fmtPrice(c.input)}/$${fmtPrice(c.output)}`]));
+  }
+  if (showOwner) groups.push(h("span", { class: "mrow-g model-row-owner" }, [r.ownedBy ?? "—"]));
+
+  const more = h("button", { class: "model-row-more", type: "button", "aria-label": `${r.id} 的模型详情` }, ["⋯"]);
+  const tip = (): El => modelInfoTip(r, meta);
+  more.addEventListener("mouseenter", () => showTip(more, tip()));
+  more.addEventListener("mouseleave", hideTip);
+  more.addEventListener("focus", () => showTip(more, tip()));
+  more.addEventListener("blur", hideTip);
+
+  const row = h("div", { class: `model-row model-pick-row${checked ? "" : " is-unchecked"}`, "data-model-id": r.id }, [
+    box,
+    h("span", { class: "model-row-id" }, [r.id]),
+    // 未命中元数据表(规格为推断值)的模型标 "new"
+    ...(!isKnownModel(r.id) ? [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])] : []),
+    // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
+    ...(gatewayThinkingDisabled(r.id)
+      ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
+      : []),
+    h("span", { class: "model-row-meta" }, groups),
+    more,
+  ]);
+  // 点整行切换勾选(点「⋯」/ 勾选框自身除外)
+  row.addEventListener("click", (ev) => {
+    const t = ev.target as Element;
+    if (t === box || t.closest(".model-row-more")) return;
+    box.checked = !box.checked;
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  return row;
+}
+
+/** 渲染左侧模型列表:始终是网关全量模型(勾选=要写入各 Agent 的模型;删除不再改列表)。 */
 function renderModelsList(): void {
   const list = document.getElementById("models-list");
   if (!list) return;
@@ -2748,26 +2923,7 @@ function renderModelsList(): void {
   else if (rows.length === 0) list.append(h("div", { class: "log-empty" }, [`没有匹配「${q}」的模型`]));
   // 归属方全表一致时不重复展示(整列同一个值时没有信息量);只在多归属方混排时显示
   const showOwner = new Set(modelRows.map((m) => m.ownedBy ?? "")).size > 1;
-  for (const r of rows) {
-    const row = h("div", { class: "model-row" }, [
-      h("span", { class: "model-row-id" }, [r.id]),
-      // 未命中元数据表(规格为推断值)的模型标 "new"
-      ...(!isKnownModel(r.id) ? [h("span", { class: "model-row-new", title: "未命中模型元数据表,规格按 id 推断" }, ["new"])] : []),
-      // 网关兼容层强制关思考的模型:显式标注,避免用户以为它是常规推理模型
-      ...(gatewayThinkingDisabled(r.id)
-        ? [h("span", { class: "model-row-warn", title: "该模型在本网关上带工具时思考被强制关闭(上游限制:function tools 与 reasoning_effort 互斥)。需要思考+工具请换模型;自动挑选默认模型时会跳过它" }, ["无思考"])]
-        : []),
-      ...(showOwner
-        ? [r.ownedBy ? h("span", { class: "model-row-owner" }, [r.ownedBy]) : h("span", { class: "model-row-owner" }, ["—"])]
-        : []),
-      h("button", { class: "model-row-del", type: "button", title: "移除" }, ["×"]),
-    ]);
-    (row.querySelector(".model-row-del") as El | null)?.addEventListener("click", () => {
-      modelRows = modelRows.filter((m) => m.id !== r.id);
-      renderModelsList();
-    });
-    list.append(row);
-  }
+  for (const r of rows) list.append(modelRowEl(r, showOwner));
   const c = document.getElementById("model-count");
   if (c) c.textContent = q ? `${rows.length} / ${modelRows.length} 个模型` : `${modelRows.length} 个模型`;
   const title = document.getElementById("models-title-text");
@@ -2777,12 +2933,99 @@ function renderModelsList(): void {
   }
   const doubao = document.getElementById("doubao-filter-row");
   if (doubao) doubao.hidden = false;
+  syncModelSelectionUi();
+  requestAnimationFrame(collapseModelRowMeta);
 }
 
-/** 设置模型列表(替换式),并渲染。 */
-function setModelRows(rows: ModelRow[]): void {
+/** 设置模型列表(替换式),并维护勾选状态:
+    清理已不存在的模型;selectNew=true(重新拉取)时新出现的模型默认勾选。 */
+function setModelRows(rows: ModelRow[], opts?: { selectNew?: boolean }): void {
+  const prev = new Set(modelRows.map((r) => r.id));
   modelRows = rows;
+  if (config.selectedModels) {
+    const ids = new Set(rows.map((r) => r.id));
+    const kept = config.selectedModels.filter((id) => ids.has(id));
+    const fresh = opts?.selectNew
+      ? rows.filter((r) => !prev.has(r.id) && !kept.includes(r.id)).map((r) => r.id)
+      : [];
+    setSelectedModels([...kept, ...fresh]);
+  }
   renderModelsList();
+}
+
+// ---------------------------------------------------------------------------
+// 模型列表侧边栏:宽度可拖动 + 记忆(限最小/最大宽度)
+// ---------------------------------------------------------------------------
+
+const MODELS_PANE_DEFAULT = 468;
+const MODELS_PANE_MIN = 360;
+const MODELS_PANE_MAX = 600;
+let modelsPaneWidth = MODELS_PANE_DEFAULT;
+
+function clampModelsPaneWidth(w: number): number {
+  return Math.max(MODELS_PANE_MIN, Math.min(MODELS_PANE_MAX, Math.round(w)));
+}
+
+/** 应用模型列表侧边栏宽度(并触发元数据折叠重算)。 */
+function applyModelsPaneWidth(w: number): void {
+  modelsPaneWidth = clampModelsPaneWidth(w);
+  const col = document.getElementById("col-models");
+  if (col) {
+    col.style.flex = `0 0 ${modelsPaneWidth}px`;
+    col.style.width = `${modelsPaneWidth}px`;
+  }
+  document.getElementById("col-resizer")?.setAttribute("aria-valuenow", String(modelsPaneWidth));
+  document.getElementById("col-resizer")?.setAttribute("aria-valuemin", String(MODELS_PANE_MIN));
+  document.getElementById("col-resizer")?.setAttribute("aria-valuemax", String(MODELS_PANE_MAX));
+  requestAnimationFrame(collapseModelRowMeta);
+}
+
+/** 绑定列边界拖动:拖动实时改宽度,松手落盘(modelsPaneWidth);方向键 ±16px。 */
+function initModelsPaneResize(): void {
+  const resizer = document.getElementById("col-resizer");
+  const col = document.getElementById("col-models");
+  if (!resizer || !col) return;
+  const persistWidth = (): void => {
+    config.modelsPaneWidth = modelsPaneWidth;
+    schedulePersistConfig();
+  };
+  resizer.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    const pe = ev as PointerEvent;
+    resizer.classList.add("dragging");
+    document.body.classList.add("col-resizing");
+    const left = col.getBoundingClientRect().left;
+    const move = (e: PointerEvent): void => applyModelsPaneWidth(e.clientX - left);
+    const up = (e: PointerEvent): void => {
+      resizer.classList.remove("dragging");
+      document.body.classList.remove("col-resizing");
+      resizer.removeEventListener("pointermove", move);
+      resizer.removeEventListener("pointerup", up);
+      resizer.removeEventListener("pointercancel", up);
+      try {
+        resizer.releasePointerCapture(e.pointerId);
+      } catch {
+        /* 忽略:部分合成事件没有真实指针 */
+      }
+      persistWidth();
+    };
+    try {
+      resizer.setPointerCapture(pe.pointerId);
+    } catch {
+      /* 忽略 */
+    }
+    resizer.addEventListener("pointermove", move);
+    resizer.addEventListener("pointerup", up);
+    resizer.addEventListener("pointercancel", up);
+    move(pe);
+  });
+  resizer.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    applyModelsPaneWidth(modelsPaneWidth + (ev.key === "ArrowRight" ? 16 : -16));
+    persistWidth();
+  });
+  applyModelsPaneWidth(config.modelsPaneWidth ?? MODELS_PANE_DEFAULT);
 }
 
 /** 连接状态点(标题行右侧):灰=未测试,蓝脉冲=连接中,绿=成功,红=失败。 */
@@ -2802,7 +3045,7 @@ async function fetchAndRenderModels(): Promise<void> {
     if (config.excludeDoubao) {
       shown = info.filter((m) => !flows.isDoubaoModel(m.id));
     }
-    setModelRows(shown);
+    setModelRows(shown, { selectNew: true });
     config.models = shown.map((m) => ({ id: m.id, ownedBy: m.ownedBy })); // 持久化,避免刷新/升级后模型项丢失
     setConnStatus("ok", `连接成功,拉取到 ${info.length} 个模型(展示 ${shown.length})`);
     notify(`连接成功,拉取到 ${info.length} 个模型(展示 ${shown.length})`, "info");
@@ -2835,8 +3078,7 @@ function validateProvider(): boolean {
 }
 
 async function ensureModels(): Promise<string[] | null> {
-  let ids = readModelIds();
-  if (ids.length === 0) {
+  if (modelRows.length === 0) {
     // 未拉取模型时自动拉取,再开始配置
     if (!config.baseUrl) {
       notify("请先填写 Base URL", "error");
@@ -2844,18 +3086,22 @@ async function ensureModels(): Promise<string[] | null> {
     }
     try {
       const info = await flows.testConnection(config.baseUrl, config.apiKey);
-      setModelRows(info);
-      ids = readModelIds();
+      setModelRows(info, { selectNew: true });
     } catch (e) {
       notify(`自动拉取模型失败: ${e}`, "error");
       return null;
     }
   }
+  let ids = readModelIds();
+  if (ids.length === 0) {
+    notify("尚未勾选任何模型,请先在左侧模型列表勾选至少一个模型", "error");
+    return null;
+  }
   if (config.excludeDoubao) {
     ids = flows.filterDoubao(ids, true);
   }
   if (ids.length === 0) {
-    notify("过滤后模型列表为空,请取消「过滤 Doubao」或添加其它模型", "error");
+    notify("勾选的模型被「过滤 Doubao」全部过滤,请取消过滤或勾选其它模型", "error");
     return null;
   }
   return ids;
@@ -3131,24 +3377,27 @@ function openClaudeConfigModal(): void {
   void run("Claude 模型选择", async () => {
     readFields();
     if (!validateProvider()) return;
-    let ids = readModelIds();
-    if (ids.length === 0) {
+    if (modelRows.length === 0) {
       if (!config.baseUrl) {
         notify("请先填写 Base URL", "error");
         return;
       }
       try {
         const info = await flows.testConnection(config.baseUrl, config.apiKey);
-        setModelRows(info);
-        ids = readModelIds();
+        setModelRows(info, { selectNew: true });
       } catch (e) {
         notify(`自动拉取模型失败: ${e}`, "error");
         return;
       }
     }
+    let ids = readModelIds();
+    if (ids.length === 0) {
+      notify("尚未勾选任何模型,请先在左侧模型列表勾选至少一个模型", "error");
+      return;
+    }
     if (config.excludeDoubao) ids = flows.filterDoubao(ids, true);
     if (ids.length === 0) {
-      notify("模型列表为空(已过滤 Doubao),无法配置 Claude", "error");
+      notify("勾选的模型被「过滤 Doubao」全部过滤,无法配置 Claude", "error");
       return;
     }
     ids.sort((a, b) => a.localeCompare(b));
@@ -4197,6 +4446,18 @@ function bind(): void {
     renderModelsList();
   });
 
+  // 模型勾选:全选 / 全不选;选的是要写进各 Agent 的模型(列表本身始终是全量)
+  $("btn-models-all").addEventListener("click", () => selectAllModels(true));
+  $("btn-models-none").addEventListener("click", () => selectAllModels(false));
+
+  // 模型列表侧边栏宽度拖动 + 记忆
+  initModelsPaneResize();
+  // 侧边栏宽度变化(拖动/窗口缩放)后重算每行元数据的折叠
+  const modelsListEl = document.getElementById("models-list");
+  if (modelsListEl && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => collapseModelRowMeta()).observe(modelsListEl);
+  }
+
   // 「保存」= 旧的「连接并保存」+「保存」合并:校验 → 去重合并 → 设为当前 → 拉取模型验证连接 → 落盘。
   $("btn-save").addEventListener("click", () =>
     run("保存连接", async () => {
@@ -4764,6 +5025,7 @@ async function boot(): Promise<void> {
   } catch {
     // 使用默认配置
   }
+  applyModelsPaneWidth(config.modelsPaneWidth ?? MODELS_PANE_DEFAULT);
   // 恢复上次选择的日志视图(默认「普通」),并把 home 路径缩成 ~
   void bridge.homeDir().then((h) => { logHome = h; renderLogAll(); }).catch(() => renderLogAll());
   void syncDebugOnBoot();

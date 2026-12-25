@@ -310,6 +310,140 @@ async function runScenarios(cdp) {
     await waitFor(`document.querySelectorAll('#models-list .model-row').length === 15 && document.getElementById('model-count').textContent === '15 个模型'`),
   );
 
+  // ---- 模型勾选:全量列表 + checkbox 多选 + 全选/全不选 + 持久化 ----
+  const pickInfo = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
+    return {
+      rows: rows.length,
+      checks: rows.filter((r) => r.querySelector('.model-row-check')).length,
+      checked: rows.filter((r) => r.querySelector('.model-row-check').checked).length,
+      selectedInfo: document.getElementById('model-selected-info')?.textContent,
+      allDisabled: document.getElementById('btn-models-all')?.disabled,
+      noneDisabled: document.getElementById('btn-models-none')?.disabled,
+      del: document.querySelectorAll('#models-list .model-row-del').length,
+      ctx: document.querySelector('#models-list .mrow-ctx')?.textContent,
+      price: document.querySelector('#models-list .mrow-price')?.textContent,
+      overflowY: getComputedStyle(document.getElementById('models-list')).overflowY,
+    };
+  })()`);
+  check(
+    "模型列表:全量展示 + 勾选框(不再有删除按钮),默认全选",
+    pickInfo.rows === 15 && pickInfo.checks === 15 && pickInfo.checked === 15 && pickInfo.selectedInfo === "已选 15 / 15" &&
+      pickInfo.allDisabled === true && pickInfo.noneDisabled === false && pickInfo.del === 0,
+    JSON.stringify(pickInfo),
+  );
+  check("模型列表:显示上下文/输出参数与输入/输出单价", pickInfo.ctx === "1M/384K" && pickInfo.price === "$0.14/$0.28", `${pickInfo.ctx} ${pickInfo.price}`);
+  check("模型列表:始终显示滚动条(overflow-y: scroll)", pickInfo.overflowY === "scroll", pickInfo.overflowY);
+
+  await evaluate(`document.getElementById('btn-models-none').click()`);
+  check(
+    "全不选:取消全部勾选、计数 0/15、按钮态正确",
+    await waitFor(`(() => { const r = [...document.querySelectorAll('#models-list .model-row-check')]; return r.length === 15 && r.every((b) => !b.checked) && document.getElementById('model-selected-info').textContent === '已选 0 / 15' && document.getElementById('btn-models-none').disabled === true && document.getElementById('btn-models-all').disabled === false; })()`),
+  );
+  check(
+    "全不选:selectedModels=[] 落盘(空数组 ≠ 未设置)",
+    await waitFor(`(() => { const c = JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']); return Array.isArray(c.profiles[0].selectedModels) && c.profiles[0].selectedModels.length === 0; })()`),
+  );
+  // 未勾选时点「配置」:提示而不是写入
+  await evaluate(`document.getElementById('btn-codex-config').click()`);
+  check(
+    "未勾选任何模型时点「配置」:toast 提示先勾选",
+    await waitFor(`(() => [...document.querySelectorAll('#toast-container .toast')].some((t) => t.textContent.includes('尚未勾选任何模型')))()`),
+  );
+
+  await evaluate(`document.getElementById('btn-models-all').click()`);
+  check(
+    "全选:恢复 15/15",
+    await waitFor(`document.getElementById('model-selected-info').textContent === '已选 15 / 15' && [...document.querySelectorAll('#models-list .model-row-check')].every((b) => b.checked)`),
+  );
+  // 点行取消勾选单个模型;再点勾选框恢复
+  await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="kimi-k3"] .model-row-id').click()`);
+  check(
+    "点行取消勾选单个模型:计数 14/15、行置灰",
+    await waitFor(`(() => { const row = document.querySelector('#models-list .model-pick-row[data-model-id="kimi-k3"]'); return !row.querySelector('.model-row-check').checked && row.classList.contains('is-unchecked') && document.getElementById('model-selected-info').textContent === '已选 14 / 15'; })()`),
+  );
+  check(
+    "单个取消勾选:selectedModels 落盘(不含 kimi-k3,共 14 个)",
+    await waitFor(`(() => { const c = JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']); const s = c.profiles[0].selectedModels; return Array.isArray(s) && s.length === 14 && !s.includes('kimi-k3') && s.includes('deepseek-v4-flash'); })()`),
+  );
+  await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="kimi-k3"] .model-row-check').click()`);
+  check("再点勾选框恢复勾选:15/15", await waitFor(`document.getElementById('model-selected-info').textContent === '已选 15 / 15'`));
+
+  // 重新拉取:新模型自动勾选;消失的模型自动清理
+  await evaluate(`(() => { window.__MOCK__.gatewayModels.push('tmp-new-model'); document.getElementById('btn-fetch').click(); return true; })()`);
+  check(
+    "重新拉取:新模型自动勾选(16/16)",
+    await waitFor(`document.getElementById('model-count')?.textContent === '16 个模型' && document.getElementById('model-selected-info')?.textContent === '已选 16 / 16' && document.querySelector('#models-list .model-pick-row[data-model-id="tmp-new-model"] .model-row-check')?.checked === true`),
+  );
+  await evaluate(`(() => { window.__MOCK__.gatewayModels.pop(); document.getElementById('btn-fetch').click(); return true; })()`);
+  check(
+    "重新拉取:消失的模型从勾选里自动清理(回到 15/15 且 selectedModels 不含它)",
+    await waitFor(`(() => { const c = JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']); const s = c.profiles[0].selectedModels; return document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('model-selected-info')?.textContent === '已选 15 / 15' && Array.isArray(s) && s.length === 15 && !s.includes('tmp-new-model'); })()`),
+  );
+
+  // 「⋯」悬浮:展示完整模型详情(上下文 / 最大输出 / 单价 / 缓存 / 能力)
+  await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-pro"] .model-row-more').dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))`);
+  check(
+    "模型行「⋯」悬浮:展示完整元数据(上下文/最大输出/单价/缓存/能力)",
+    await waitFor(`(() => { const t = document.querySelector('.tip-popup')?.textContent ?? ''; return t.includes('deepseek-v4-pro') && t.includes('1,000,000') && t.includes('384,000') && t.includes('$1.74') && t.includes('$0.145') && t.includes('支持推理'); })()`),
+  );
+  await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-pro"] .model-row-more').dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }))`);
+
+  // ---- 多归属方 + 窄侧边栏:元数据按「供应商 → 单价 → 上下文」顺序自动折叠,id 完整 ----
+  await evaluate(`(() => { window.__MOCK__.modelOwners = { 'deepseek-v4-pro': 'DeepSeek' }; document.getElementById('btn-fetch').click(); return true; })()`);
+  check("多归属方:owner 标签出现", await waitFor(`document.querySelectorAll('#models-list .model-row-owner').length === 15`));
+
+  // 拖动列边界到最窄(360px)
+  const dragResizer = (x) => `(() => {
+    const rz = document.getElementById('col-resizer');
+    const r = rz.getBoundingClientRect();
+    const ev = (cx) => ({ bubbles: true, pointerId: 1, clientX: cx, clientY: Math.round(r.top + 20) });
+    rz.dispatchEvent(new PointerEvent('pointerdown', ev(r.left + 4)));
+    rz.dispatchEvent(new PointerEvent('pointermove', ev(${x})));
+    rz.dispatchEvent(new PointerEvent('pointerup', ev(${x})));
+    return Math.round(document.getElementById('col-models').getBoundingClientRect().width);
+  })()`;
+  const leftEdge = await evaluate(`Math.round(document.getElementById('col-models').getBoundingClientRect().left)`);
+  check("拖动列边界到最左:宽度被钳制在最小 360px", (await evaluate(dragResizer(leftEdge + 20))) === 360);
+  check(
+    "侧边栏宽度落盘 modelsPaneWidth=360",
+    await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 360`),
+  );
+  const collapseInfo = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
+    const hidden = (el) => !!el && getComputedStyle(el).display === 'none';
+    const pro = document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-pro"]');
+    const idEl = pro.querySelector('.model-row-id');
+    return {
+      overflowRows: rows.filter((r) => r.scrollWidth > r.clientWidth + 1).length,
+      proOwnerHidden: hidden(pro.querySelector('.model-row-owner')),
+      proCtxVisible: !hidden(pro.querySelector('.mrow-ctx')),
+      idFits: idEl.scrollWidth <= idEl.clientWidth + 1,
+      idTextOverflow: getComputedStyle(idEl).textOverflow,
+      proId: idEl.textContent,
+    };
+  })()`);
+  check(
+    "窄侧边栏:元数据自动折叠(先隐藏供应商,上下文保留),模型 id 完整不截断",
+    collapseInfo.overflowRows === 0 && collapseInfo.proOwnerHidden && collapseInfo.proCtxVisible && collapseInfo.idFits && collapseInfo.idTextOverflow === "clip" && collapseInfo.proId === "deepseek-v4-pro",
+    JSON.stringify(collapseInfo),
+  );
+
+  // 再往右拖过头 → 钳制到最大 600px;再拖回 468 附近
+  check("拖动列边界到最右:宽度被钳制在最大 600px", (await evaluate(dragResizer(leftEdge + 2000))) === 600);
+  check("侧边栏宽度落盘 modelsPaneWidth=600", await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 600`));
+  // 键盘 ← 收窄 16px
+  await evaluate(`(() => { const rz = document.getElementById('col-resizer'); rz.focus(); rz.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return true; })()`);
+  check("方向键 ← 收窄 16px(600 → 584)", await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 584`));
+  // 还原:拖回 468 + 归属方恢复一致
+  await evaluate(dragResizer(leftEdge + 468));
+  await evaluate(`(() => { window.__MOCK__.modelOwners = {}; document.getElementById('btn-fetch').click(); return true; })()`);
+  check(
+    "还原:宽度 468、owner 标签消失(归属方一致),宽度落盘完成",
+    await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 468 && document.querySelectorAll('#models-list .model-row-owner').length === 0 && JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 468`),
+  );
+  await sleep(350); // 等勾选/宽度的防抖落盘结束,后续「不写盘」断言不受干扰
+
   // 详情弹窗:点每个 Agent 的「详情」打开配置详情(状态 + 已配置模型);Pi 按 baseUrl 识别 provider
   await evaluate(`document.getElementById('btn-pi-detail').click()`);
   check(
@@ -327,19 +461,30 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   check("ESC 关闭详情弹窗", await waitFor(`!document.querySelector('.agent-detail-modal')`));
 
-  // 布局(窗口 1280x920,同 tauri.conf.json):文字按钮不与工具名折行、不溢出卡片
+  // 布局(窗口 1280x920,同 tauri.conf.json):每行列网格对齐(图标/名字/状态/特殊/额外/操作),
+  // 缺失项留空白占位,不折行、不溢出卡片
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
-    const act = t.querySelector('.tool-actions').getBoundingClientRect();
-    const left = t.querySelector('.tool-left').getBoundingClientRect();
+    const b = (sel) => { const el = t.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), r: Math.round(r.right), w: Math.round(r.width), y: Math.round(r.y), h: Math.round(r.height) }; };
     const body = t.closest('.card-body').getBoundingClientRect();
-    return { name: t.querySelector('.tool-name').textContent, sameLine: act.top < left.bottom, overflow: Math.round(act.right - body.right), actW: Math.round(act.width), slack: Math.round(body.right - act.right - (body.right - body.right)) + Math.round(act.left - left.right), vw: innerWidth };
+    const name = b('.tool-name'), status = b('.tool-status'), special = b('.tool-special'), extra = b('.tool-extra-cell'), act = b('.tool-actions'), cfg = b('[id$="-config"]'), more = b('.btn-more');
+    return {
+      id: t.id, row: Math.round(t.getBoundingClientRect().height),
+      name, status, special, extra, act, cfg, more,
+      sameLine: Math.abs(status.y - name.y) < 16 && Math.abs(act.y - name.y) < 16,
+      overflow: Math.round(act.r - body.right), vw: innerWidth,
+    };
   }))()`);
   check(
-    "布局:工具行动作按钮不折行、不溢出卡片",
-    // 真正的断言是每一行:动作按钮与工具名同排、右边界不越过卡片。
-    // 行数不写死(工具数会增长),只要渲染出了工具行就逐行校验。
-    layout.length > 0 && layout.every((r) => r.sameLine && r.overflow <= 0),
-    `${layout.length} 行: ` + layout.map((r) => `${r.name} actW=${r.actW} gap=${r.slack} vw=${r.vw}`).join(" | "),
+    "布局:工具行各列跨行对齐(名字/状态/特殊/额外/操作)且不溢出卡片",
+    layout.length > 0 && layout.every((r) => r.sameLine && r.overflow <= 0) &&
+      new Set(layout.map((r) => r.name.x)).size === 1 &&
+      new Set(layout.map((r) => r.status.x)).size === 1 &&
+      new Set(layout.map((r) => r.special.x)).size === 1 &&
+      new Set(layout.map((r) => r.extra.x)).size === 1 &&
+      new Set(layout.map((r) => r.cfg.x)).size === 1 &&
+      new Set(layout.map((r) => r.more.x)).size === 1 &&
+      new Set(layout.map((r) => r.row)).size === 1,
+    `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} status.x=${[...new Set(layout.map((r) => r.status.x))]} cfg.x=${[...new Set(layout.map((r) => r.cfg.x))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
   );
 
   check("工具列表不再有独立的「状态」列(状态改为行内小标签)", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex') && !!document.getElementById('tool-status-codex')`));
@@ -437,7 +582,7 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 
   // 信息密度:Codex 账号模式并入行内操作区;模型归属方一致时不重复打标签
-  check("布局:Codex 账号模式在行内操作区", await evaluate(`!!document.querySelector('#codex-account-seg')?.closest('.tool-actions')`));
+  check("布局:Codex 账号模式在行内额外控件列", await evaluate(`!!document.querySelector('#codex-account-seg')?.closest('.tool-extra-cell')`));
   check(
     "Codex 账号模式:radio 语义且选中项与配置一致",
     await evaluate(`(() => {
@@ -504,7 +649,8 @@ async function runScenarios(cdp) {
   const writesBeforeEsc = await evaluate(`window.__MOCK__.writes.length`);
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await sleep(300);
-  check("ESC 关闭且不写盘", (await evaluate(`!document.querySelector('.picker-row')`)) && (await evaluate(`window.__MOCK__.writes.length`)) === writesBeforeEsc);
+  const writesAfterEsc = await evaluate(`window.__MOCK__.writes.slice(${writesBeforeEsc}).map((w) => w.path)`);
+  check("ESC 关闭且不写盘", (await evaluate(`!document.querySelector('.picker-row')`)) && writesAfterEsc.length === 0, writesAfterEsc.join(" | "));
   await evaluate(`document.getElementById('btn-codex-detail').click()`);
   check(
     "详情弹窗:配置状态字段化展示(含状态行)",

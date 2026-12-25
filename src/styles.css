@@ -65,6 +65,14 @@
 
 * { box-sizing: border-box; }
 
+/* 统一细滚动条:8px 宽、透明轨道,避免系统滚动条在右侧吃掉一大块空白 */
+* { scrollbar-width: thin; scrollbar-color: rgba(0, 0, 0, 0.2) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.18); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.32); }
+::-webkit-scrollbar-corner { background: transparent; }
+
 /* 界面文本默认不可选中(按钮/提示/toast/弹窗);
    可编辑与可复制内容(输入框/日志/模型列表)保留选中 */
 #app, .tip-popup, .modal-overlay { user-select: none; }
@@ -211,8 +219,34 @@ body {
   min-width: 0;
   min-height: 0;
 }
-/* 左列:模型列表固定宽度,撑满到底部(468 = 原 360 加宽 30%,给状态详情/长提示留出换行余量) */
-.col-models { flex: 0 0 468px; }
+/* 左列:模型列表宽度可拖动(id=col-resizer),默认 468px,记忆在 config.modelsPaneWidth(360–600) */
+.col-models { flex: 0 0 468px; min-width: 0; }
+/* 列边界拖动把手:6px 热区,悬停/拖动时高亮细线 */
+.col-resizer {
+  flex: 0 0 10px;
+  align-self: stretch;
+  margin: 0 -13px; /* 10px 热区吃掉两侧 gap 32px → 列间距仍为 16px,总宽不变 */
+  cursor: col-resize;
+  position: relative;
+  z-index: 2;
+  touch-action: none;
+  border-radius: 3px;
+  outline: none;
+}
+.col-resizer::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.col-resizer:hover::after, .col-resizer:focus-visible::after, .col-resizer.dragging::after { background: var(--accent-border); }
+.col-resizer:focus-visible { box-shadow: var(--focus-ring); }
+body.col-resizing { cursor: col-resize; user-select: none; }
 /* 右列:工具接入在上,终端输出在下(可拖拽调高) */
 .col-right { flex: 1 1 auto; }
 .col-right > .card { flex: 1 1 auto; min-height: 220px; }
@@ -335,14 +369,19 @@ body {
 .models-list {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable; /* 预留滚动条空间,避免与内容(删除按钮)重叠 */
-  padding-right: 4px;
+  /* 永远显示细滚动条:宽度稳定不跳动,也不在右侧留滚动条占位空白 */
+  overflow-y: scroll;
+  padding-right: 2px;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
+/* 模型勾选工具条:全选 / 全不选 + 已选计数 */
+.model-select-row { display: flex; align-items: center; gap: 4px; margin: 2px 0 0; }
+.model-select-row .btn { padding: 3px 8px; }
+.model-selected-info { margin-left: auto; white-space: nowrap; }
+
 /* 模型行:Notion 式扁平列表(悬停高亮,不做逐行描边) */
 .model-row {
   display: flex;
@@ -356,6 +395,23 @@ body {
 }
 .model-row:hover { background: var(--surface-hover); }
 .model-row-id { flex: 1; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 左侧模型列表行:勾选框 + 完整 id(永不截断) + 徽标 + 元数据(自动折叠) + ⋯ */
+.model-row-check { flex: 0 0 auto; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+#models-list .model-row { padding: 3px 8px; gap: 6px; overflow: hidden; }
+#models-list .model-row-id { flex: 0 0 auto; overflow: visible; text-overflow: clip; }
+#models-list .model-row.is-unchecked .model-row-id { color: var(--muted); }
+.model-row-meta { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; }
+.mrow-g { flex: 0 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.model-row-more {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px;
+  border: none; background: none; padding: 0;
+  border-radius: var(--radius-control);
+  color: var(--meta-text); font-size: 13px; line-height: 1; cursor: pointer;
+  opacity: .7;
+}
+.model-row-more:hover, .model-row-more:focus-visible { opacity: 1; color: var(--text); background: var(--surface-hover); outline: none; }
 .model-row-owner { color: var(--muted); font-size: 11px; background: var(--tag-neutral); border-radius: var(--radius-tag); padding: 1px 6px; white-space: nowrap; }
 /* 选中 Agent 时的角色/状态标注(主模型、Opus、隐藏…) */
 .model-row-note { color: var(--accent-ink); font-size: 10px; font-weight: 600; background: var(--accent-soft); border-radius: var(--radius-tag); padding: 0 5px; line-height: 16px; white-space: nowrap; }
@@ -676,11 +732,21 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .tool:hover { background: var(--surface-hover); }
 .tool.selected { background: var(--accent-soft); }
-.tool-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.tool-name { font-weight: 500; color: var(--text-2); }
+/* 工具行固定列网格:图标 | 名字 | 接入状态 | 特殊角标 | 额外控件 | 操作按钮
+   同一列跨行纵向对齐,缺失项留空白占位(空的 grid 单元格) */
+.tool-main {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 64px 54px 196px 76px;
+  column-gap: 8px;
+  align-items: center;
+  min-height: 28px;
+}
+.tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-2); }
+.tool-special { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 /* 行内状态小标签:已接入(绿)/ 待更新(橙)/ 未接入(灰)/ 官方账号(蓝)/ 检测中 */
 .tool-status {
   flex: none;
+  justify-self: start;
   padding: 1px 7px;
   border-radius: var(--radius-pill);
   font-size: 11px;
@@ -694,7 +760,8 @@ button:focus:not(:focus-visible) { outline: none; }
 .tool-status.official { background: var(--accent-soft); color: var(--accent); }
 .tool-status.missing { background: var(--tag-neutral); color: var(--muted); }
 .tool-status.checking { background: var(--tag-neutral); color: var(--muted); animation: agent-pulse 1.2s ease-in-out infinite; }
-.tool-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.tool-extra-cell { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; overflow: hidden; }
+.tool-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; justify-content: flex-end; }
 /* 动作列:同一动作类型固定在同一列(列数与列宽由渲染时的 grid-template 决定) */
 .action-grid { display: grid; align-items: center; gap: 4px; }
 .action-grid .btn { width: 100%; padding-left: 0; padding-right: 0; text-align: center; }

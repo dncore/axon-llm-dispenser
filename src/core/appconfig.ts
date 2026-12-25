@@ -27,6 +27,8 @@ export type GatewayProfile = {
   codexBaseUrlSource?: CodexBaseUrlSource;
   defaultModel: string;
   models?: ConfigModelRow[];
+  /** 左侧模型列表里勾选的模型 id(undefined = 全选;[] = 全不选)。 */
+  selectedModels?: string[];
   codexListed?: string[];
   codexKnown?: string[];
 };
@@ -46,8 +48,12 @@ export type AppConfig = {
   codexBaseUrlSource?: CodexBaseUrlSource;
   defaultModel: string;
   models?: ConfigModelRow[];
+  /** 左侧模型列表里勾选的模型 id(undefined = 全选)。 */
+  selectedModels?: string[];
   codexListed?: string[];
   codexKnown?: string[];
+  /** 左侧模型列表侧边栏宽度(px);拖动列边界后记忆,缺省 468。 */
+  modelsPaneWidth?: number;
   /** Codex 账号模式:官方账号 / 自建网关(默认)。 */
   codexAccount: CodexAccount;
   /** 本 app 曾用过的 provider 路由名(含已改名的):Codex 目录归属判定用,只增不减。 */
@@ -127,6 +133,7 @@ function cloneProfile(p: GatewayProfile): GatewayProfile {
   return {
     ...p,
     models: p.models?.map((m) => ({ ...m })),
+    selectedModels: p.selectedModels ? [...p.selectedModels] : undefined,
     codexListed: p.codexListed ? [...p.codexListed] : undefined,
     codexKnown: p.codexKnown ? [...p.codexKnown] : undefined,
   };
@@ -138,6 +145,7 @@ export function cloneConfig(cfg: AppConfig): AppConfig {
     ...cfg,
     profiles: cfg.profiles.map(cloneProfile),
     models: cfg.models?.map((m) => ({ ...m })),
+    selectedModels: cfg.selectedModels ? [...cfg.selectedModels] : undefined,
     codexListed: cfg.codexListed ? [...cfg.codexListed] : undefined,
     codexKnown: cfg.codexKnown ? [...cfg.codexKnown] : undefined,
     knownProviders: [...cfg.knownProviders],
@@ -173,6 +181,7 @@ export function applyProfile(cfg: AppConfig, id: string): AppConfig {
   next.codexBaseUrlSource = p.codexBaseUrlSource;
   next.defaultModel = p.defaultModel;
   next.models = p.models?.map((m) => ({ ...m }));
+  next.selectedModels = p.selectedModels ? [...p.selectedModels] : undefined;
   next.codexListed = p.codexListed ? [...p.codexListed] : undefined;
   next.codexKnown = p.codexKnown ? [...p.codexKnown] : undefined;
   return next;
@@ -193,6 +202,7 @@ function syncProfiles(cfg: AppConfig): GatewayProfile[] {
     ...(cfg.codexBaseUrlSource ? { codexBaseUrlSource: cfg.codexBaseUrlSource } : {}),
     defaultModel: cfg.defaultModel,
     models: cfg.models?.map((m) => ({ ...m })),
+    ...(cfg.selectedModels ? { selectedModels: [...cfg.selectedModels] } : {}),
     codexListed: cfg.codexListed ? [...cfg.codexListed] : undefined,
     codexKnown: cfg.codexKnown ? [...cfg.codexKnown] : undefined,
   };
@@ -210,6 +220,12 @@ function asStringList(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const list = v.filter((x): x is string => typeof x === "string" && x.length > 0);
   return list.length > 0 ? list : undefined;
+}
+
+/** 勾选列表专用:空数组 [] 有意义(全不选),要与 undefined(未设置=全选)区分开。 */
+function asIdList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  return v.filter((x): x is string => typeof x === "string" && x.length > 0);
 }
 
 function asModelRows(v: unknown): ConfigModelRow[] | undefined {
@@ -240,6 +256,8 @@ function parseProfile(raw: Record<string, unknown>, fallbackId: string): Gateway
   if (src === "chatgpt" || src === "base") p.codexBaseUrlSource = src;
   const models = asModelRows(raw.models);
   if (models) p.models = models;
+  const selected = asIdList(raw.selectedModels);
+  if (selected) p.selectedModels = selected;
   const listed = asStringList(raw.codexListed);
   if (listed) p.codexListed = listed;
   const knownIds = asStringList(raw.codexKnown);
@@ -305,10 +323,24 @@ export function migrateAppConfig(parsed: unknown): AppConfig {
     logView: asString(src.logView) === "raw" ? "raw" : "normal",
   };
   if (active.codexBaseUrlSource) cfg.codexBaseUrlSource = active.codexBaseUrlSource;
+  if (typeof src.modelsPaneWidth === "number" && Number.isFinite(src.modelsPaneWidth) && src.modelsPaneWidth > 0) {
+    cfg.modelsPaneWidth = src.modelsPaneWidth;
+  }
   if (active.models) cfg.models = active.models.map((m) => ({ ...m }));
+  if (active.selectedModels) cfg.selectedModels = [...active.selectedModels];
   if (active.codexListed) cfg.codexListed = [...active.codexListed];
   if (active.codexKnown) cfg.codexKnown = [...active.codexKnown];
   return cfg;
+}
+
+/** 把顶层激活视图写回 profiles(内存内同步):让内存状态与即将落盘的形状一致,
+ *  避免下一次 applyProfile 用陈旧的 profile 副本把顶层新值冲掉。 */
+export function syncActiveProfile(cfg: AppConfig): AppConfig {
+  const next = cloneConfig(cfg);
+  const profiles = syncProfiles(cfg);
+  next.profiles = profiles;
+  if (!profiles.some((p) => p.id === next.activeProfileId)) next.activeProfileId = profiles[0]?.id ?? "";
+  return next;
 }
 
 /** 落盘 schema:profiles 为唯一数据源;顶层字段同步写出,兼容旧版本读取。 */
@@ -334,6 +366,8 @@ export function serializeAppConfig(cfg: AppConfig): Record<string, unknown> {
   };
   if (remembered.codexBaseUrlSource) out.codexBaseUrlSource = remembered.codexBaseUrlSource;
   if (remembered.models) out.models = remembered.models;
+  if (remembered.selectedModels) out.selectedModels = [...remembered.selectedModels];
+  if (remembered.modelsPaneWidth) out.modelsPaneWidth = remembered.modelsPaneWidth;
   if (remembered.codexListed && remembered.codexListed.length > 0) out.codexListed = remembered.codexListed;
   if (remembered.codexKnown && remembered.codexKnown.length > 0) out.codexKnown = remembered.codexKnown;
   if (remembered.codexProxy) out.codexProxy = { enabled: remembered.codexProxy.enabled, port: remembered.codexProxy.port };
@@ -389,6 +423,7 @@ export function mergeProfileFields(keep: GatewayProfile, from: GatewayProfile): 
     defaultModel: pick(keep.defaultModel, from.defaultModel),
     codexBaseUrlSource: keep.codexBaseUrlSource ?? from.codexBaseUrlSource,
     models: keep.models?.length ? keep.models : from.models?.map((m) => ({ ...m })),
+    selectedModels: keep.selectedModels ? [...keep.selectedModels] : from.selectedModels ? [...from.selectedModels] : undefined,
     codexListed: keep.codexListed?.length ? keep.codexListed : from.codexListed ? [...from.codexListed] : undefined,
     codexKnown: keep.codexKnown?.length ? keep.codexKnown : from.codexKnown ? [...from.codexKnown] : undefined,
   };
