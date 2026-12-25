@@ -125,8 +125,9 @@ brew install --cask axon-llm-dispenser
 
 ### 安装与升级
 
-- **安装检测**：每个 Agent 行有各自的专属图标；绿 = 检测到 CLI，灰 = 未检测到（查 PATH 与各官方安装方式的常见目录，兼容 macOS / Windows / Linux）。
-- **升级**：图标变橙色 ↑ 表示有新版本，点击按现有安装方式升级（npm 全局 / pnpm / bun / Homebrew / 官方自更新 / npx 缓存刷新）。标题行「升级」可批量处理。
+- **Agent 图标**：每个 Agent 行显示各自的品牌图标（Claude Code / Codex / DeepSeek Harness / Pi / Oh My Pi / Reasonix / OpenCode / Grok / WorkBuddy / CodeBuddy / Hermes）。
+- **安装检测**：图标右下角小角标 = CLI 检测结果：绿点 = 检测到 CLI，灰色空心 = 未检测到（查 PATH 与各官方安装方式的常见目录，兼容 macOS / Windows / Linux）。
+- **升级**：角标变橙色 ↑ 表示有新版本，点击按现有安装方式升级（npm 全局 / pnpm / bun / Homebrew / 官方自更新 / npx 缓存刷新）。标题行「升级」可批量处理。
 - **未安装的 Agent**：点图标一键安装，多方式时弹窗选择。OpenCode 有 npm 时只给 `npm install -g opencode-ai`，无 npm 才提供 brew / winget 备用。
 - **Pi 扩展**：橙色 `ext` 角标 = 更新 extensions，可单独点；升级 pi 本体时成功后会自动顺带更新。
 - 升级/安装过程逐行实时输出到运行日志（右上角「设置 → 运行日志」查看）。

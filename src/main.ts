@@ -5,6 +5,7 @@ import * as bridge from "./bridge";
 import * as appcfg from "./core/appconfig";
 import * as flows from "./flows";
 import { AGENT_CLIS } from "./core/agents";
+import { AGENT_LOGOS } from "./agent-icons";
 import { BACKUP_KEEP_AUTO } from "./core/backup";
 import { CLAUDE_PROXY_DEFAULT_PORT, claudeModelSuffix } from "./core/claude";
 import { buildResolvedModels, gatewayThinkingDisabled, isKnownModel } from "./core/models";
@@ -382,33 +383,6 @@ function overlayCta(): El {
   ]);
 }
 
-/** Agent 专属图标(24×24 线性 glyph,颜色仍由安装/升级状态 class 控制:
- * 绿=已检测到 CLI,灰=未检测到,橙↑=有新版)。按 agent id 取,未定义时回落包裹盒。 */
-const AGENT_GLYPHS: Record<string, string> = {
-  // Anthropic 风格星芒(Claude Code)
-  claude: '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>',
-  // 六边形结(Codex / OpenAI)
-  codex: '<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><circle cx="12" cy="12" r="2.5"/>',
-  // 鲸鱼(DeepSeek Harness)
-  dsh: '<path d="M4 12c2.5-3.5 7-4.5 10.5-2 1.6 1.1 2.5 2.8 2.5 4.5 0 2.5-2 4.5-4.5 4.5H6a2 2 0 0 1-2-2z"/><path d="M17 14.5c1.5 0 2.5-1.5 4-1.5-.7 1.3-.7 2.7 0 4-1.5 0-2.5-1.5-4-1.5"/>',
-  // π
-  pi: '<path d="M5 7h14M9 7v12M15 7v8.5c0 2 1 3 3 3"/>',
-  // 圆圈里的 π(Oh My Pi)
-  omp: '<circle cx="12" cy="12" r="9"/><path d="M8.5 9.5h7M10.5 9.5v6.5M13.8 9.5v5"/>',
-  // 四角星(Reasonix)
-  reasonix: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
-  // 终端窗口(OpenCode)
-  opencode: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7.5 10l3 2-3 2M12.5 14h4"/>',
-  // 斜切 X(Grok)
-  grok: '<path d="M5 19L19 5M5 5l14 14"/>',
-  // 公文包(WorkBuddy)
-  workbuddy: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>',
-  // 带代码尖括号的对话气泡(CodeBuddy)
-  codebuddy: '<path d="M4 5h16v11H10l-4 3v-3H4z"/><path d="M9.5 9.5L7.5 11l2 1.5M14.5 9.5L16.5 11l-2 1.5"/>',
-  // 纸飞机(Hermes)
-  hermes: '<path d="M21 3L3 10l7 3 3 7z"/><path d="M10 13l4-4"/>',
-};
-
 /** 内联 SVG 图标(Lucide 风格 stroke 图标)。 */
 const ICONS: Record<string, string> = {
   config:
@@ -433,26 +407,46 @@ function icon(name: string): SVGSVGElement {
   el.setAttribute("stroke-width", "2");
   el.setAttribute("stroke-linecap", "round");
   el.setAttribute("stroke-linejoin", "round");
-  el.innerHTML = ICONS[name] ?? AGENT_GLYPHS[name] ?? ICONS.config;
+  el.innerHTML = ICONS[name] ?? ICONS.config;
   el.classList.add("btn-icon");
   return el;
 }
 
-/** 状态徽标图标(安装/配置检测):颜色由 CSS 类控制(点亮/置灰/脉冲)。 */
-function stateIcon(name: string, id: string, cls: string): SVGSVGElement {
-  const el = icon(name);
-  el.id = id;
-  el.classList.add("agent-state", cls);
-  return el;
+/** Agent 品牌图标(内联 SVG):工具列表 / 接入详情 / 详情弹窗共用同一套。
+    内部 id 加实例前缀,多份同时渲染(列表 + 弹窗)时不会撞 id。 */
+let agentLogoSeq = 0;
+function agentLogoEl(id: string): SVGSVGElement {
+  const def = AGENT_LOGOS[id];
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  if (!def) {
+    // 未收录的 Agent:退回线性包裹盒 glyph
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.innerHTML = ICONS.package;
+    return svg;
+  }
+  svg.setAttribute("viewBox", def.viewBox);
+  if (def.mono) {
+    svg.setAttribute("fill", "currentColor");
+    svg.setAttribute("fill-rule", "evenodd");
+  }
+  const uid = `al${++agentLogoSeq}-`;
+  svg.innerHTML = def.svg.replaceAll('id="', `id="${uid}`).replaceAll("url(#", `url(#${uid}`);
+  return svg;
 }
 
-/** 安装检测图标:CLI 工具参与 PATH/目录检测;桌面应用(WorkBuddy/CodeBuddy)只置灰提示。
-    外层用 button 承载点击,保证键盘/触屏可达(图形本身 14px,不满足 24px 目标)。 */
+/** 安装状态:品牌图标 + 右下角状态角标(绿点=已检测到 CLI / 灰点=未检测到 / 橙↑=有更新)。
+    外层 button 承载点击与键盘焦点;桌面应用(WorkBuddy/CodeBuddy)不参与 CLI 检测,无角标。 */
 function installIcon(id: string, name: string): El {
   const desktop = DESKTOP_TOOLS.has(id);
-  const glyph = AGENT_GLYPHS[id] ? id : "package";
-  const svg = stateIcon(glyph, `agent-dot-${id}`, desktop ? "desktop" : "checking");
-  if (desktop) svg.setAttribute("title", "桌面应用(无 CLI,不做安装检测)");
+  const logo = h("span", { id: `agent-dot-${id}`, class: `agent-logo ${desktop ? "desktop" : "checking"}` }, [agentLogoEl(id)]);
+  if (desktop) logo.title = "桌面应用(无 CLI,不做安装检测)";
+  const badge = h("span", { class: "agent-badge", "aria-hidden": "true" }, [icon("arrow-up")]);
   const attrs: Record<string, string> = {
     id: `agent-btn-${id}`,
     class: "agent-install",
@@ -460,7 +454,7 @@ function installIcon(id: string, name: string): El {
     "aria-label": desktop ? `${name}:桌面应用,不做 CLI 检测` : `${name}:安装检测`,
   };
   if (desktop) attrs.disabled = "disabled";
-  return h("button", attrs, [svg]);
+  return h("button", attrs, [logo, badge]);
 }
 
 /** 「?」悬浮说明的分节:每节一个短标题 + 几行短句,不再一整段罗列所有说明。 */
@@ -482,8 +476,8 @@ function toolsHelpContent(): El {
       kv("官方账号", "Codex 官方登录模式（蓝色）"),
     ]),
     tipSection("左侧图标", [
-      row("package", "每个 Agent 用各自图标；绿色 = 已检测到 CLI，灰色 = 未检测到（可点击选择安装方式）"),
-      row("arrow-up", "橙色 ↑ = 有新版本，点击按现有方式升级"),
+      row("package", "每个 Agent 用各自的品牌图标；右下角圆点：绿色 = 已检测到 CLI，灰色 = 未检测到（可点击选择安装方式）"),
+      row("arrow-up", "橙色 ↑ 角标 = 有新版本，点击按现有方式升级"),
     ]),
     tipSection("按钮", [
       kv("配置", "每行唯一的主按钮：写入 / 更新接入配置（文件被外部改动过才备份 .bak-*）"),
@@ -1780,7 +1774,7 @@ async function checkAgentUpdates(): Promise<void> {
   syncUpgradeIcons();
 }
 
-/** 按可升级状态切换安装图标:可升级→橙色↑;未安装→灰色 Agent 图标(点击安装);已安装最新→绿色 Agent 图标。 */
+/** 按可升级状态切换安装角标:可升级→橙色 ↑;未安装→灰色圆点(点击安装);已安装最新→绿色圆点。 */
 function syncUpgradeIcons(): void {
   let updatable: string[] = [];
   for (const [tool, s] of updStatus) {
@@ -1794,17 +1788,14 @@ function syncUpgradeIcons(): void {
     }
     if (s.updateAvailable) {
       updatable.push(tool);
-      el.innerHTML = ICONS["arrow-up"];
       el.classList.add("update-available");
       el.classList.remove("installed", "missing", "checking");
       el.title = `${s.label} 有新版本:${s.version ?? "?"} → ${s.latest ?? "?"}(安装方式:${s.manager ?? "未知"};点击升级)`;
     } else if (!s.installed) {
-      el.innerHTML = AGENT_GLYPHS[tool] ?? ICONS.package;
       el.classList.add("missing");
       el.classList.remove("installed", "checking", "update-available");
       el.title = `未安装 ${AGENT_CLIS[tool].bin}(点击选择官方方式安装)`;
     } else {
-      el.innerHTML = AGENT_GLYPHS[tool] ?? ICONS.package;
       el.classList.add("installed");
       el.classList.remove("missing", "checking", "update-available");
       el.title = `已检测到 ${AGENT_CLIS[tool].bin}: v${s.version ?? "?"}(点击重新检测)`;
@@ -2159,7 +2150,10 @@ function openInventoryModal(): void {
       card.append(
         h("div", { class: "inventory-head" }, [
           h("div", {}, [
-            h("strong", {}, [inv.label]),
+            h("div", { class: "inventory-title" }, [
+              h("span", { class: "inventory-title-logo" }, [agentLogoEl(inv.tool)]),
+              h("strong", {}, [inv.label]),
+            ]),
             h("div", { class: "inventory-path" }, [inv.configPaths.length > 0 ? inv.configPaths.join(" · ") : "(无配置文件)"]),
           ]),
           inventoryBadge(st.text, st.kind === "ok" ? "app" : st.kind === "warn" ? "warn" : "key"),
@@ -2436,7 +2430,10 @@ async function openAgentDetail(tool: string, name: string): Promise<void> {
   const editBtn = h("button", { class: "btn btn-ghost", type: "button", title: "打开该 Agent 的配置文件编辑器" }, ["编辑配置文件"]);
   const closeBtn = h("button", { class: "btn btn-ghost", type: "button" }, ["关闭"]);
   const modal = h("div", { class: "modal agent-detail-modal" }, [
-    h("h3", {}, [`${name} · 配置详情`]),
+    h("h3", { class: "agent-detail-title" }, [
+      h("span", { class: "agent-detail-title-logo" }, [agentLogoEl(tool)]),
+      `${name} · 配置详情`,
+    ]),
     body,
     h("div", { class: "modal-footer" }, [editBtn, closeBtn]),
   ]);

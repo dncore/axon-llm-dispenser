@@ -317,6 +317,10 @@ async function runScenarios(cdp) {
     await waitFor(`document.querySelector('.agent-detail-modal .status-badge')?.textContent === '已接入当前网关'`),
   );
   check(
+    "详情弹窗:标题带 Agent 品牌图标",
+    await evaluate(`!!document.querySelector('.agent-detail-modal .agent-detail-title-logo svg')`),
+  );
+  check(
     "详情弹窗:有已配置模型区(Pi 为插件托管时显示说明)",
     await waitFor(`(() => { const m = document.querySelector('.agent-detail-modal'); return !!m && !!m.querySelector('#agent-detail-models') && (m.querySelectorAll('#agent-detail-models .model-row').length > 0 || !!m.querySelector('.agent-locked-note')); })()`),
   );
@@ -345,9 +349,42 @@ async function runScenarios(cdp) {
     return { n: ids.length, distinct: new Set(htmls).size, empty: htmls.filter((h) => !h).length };
   })()`);
   check(
-    "工具行:每个 Agent 有各自的图标(互不相同、非空)",
+    "工具行:每个 Agent 有各自的品牌图标(互不相同、非空)",
     glyphInfo.n >= 11 && glyphInfo.empty === 0 && glyphInfo.distinct === glyphInfo.n,
     JSON.stringify(glyphInfo),
+  );
+  const logoInfo = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
+    const id = t.id.replace(/^tool-/, '');
+    const logo = document.getElementById('agent-dot-' + id);
+    const svg = logo?.querySelector('svg');
+    const badge = logo?.nextElementSibling;
+    return {
+      id,
+      viewBox: svg?.getAttribute('viewBox') ?? '',
+      badge: !!badge && badge.classList.contains('agent-badge'),
+      state: ['installed', 'missing', 'desktop', 'checking', 'update-available'].filter((c) => logo?.classList.contains(c)),
+    };
+  }))()`);
+  check(
+    "工具行:品牌图标是内联 SVG + 右下角状态角标(已判定 installed/missing/desktop)",
+    logoInfo.length >= 11 && logoInfo.every((r) => r.viewBox && r.badge && r.state.length > 0),
+    JSON.stringify(logoInfo.slice(0, 3)),
+  );
+  const badgeVisual = await evaluate(`(() => {
+    const logo = document.getElementById('agent-dot-claude');
+    const badge = logo.nextElementSibling;
+    const arrow = badge.querySelector('svg');
+    const dot = getComputedStyle(badge);
+    const before = { display: dot.display, bg: dot.backgroundColor };
+    logo.classList.add('update-available');
+    const after = { display: getComputedStyle(badge).display, bg: getComputedStyle(badge).backgroundColor, arrow: getComputedStyle(arrow).display };
+    logo.classList.remove('update-available');
+    return { before, after };
+  })()`);
+  check(
+    "工具行:可升级时右下角变成橙色 ↑ 角标",
+    badgeVisual.after.display === 'flex' && badgeVisual.after.arrow === 'block' && badgeVisual.after.bg !== badgeVisual.before.bg,
+    JSON.stringify(badgeVisual),
   );
   check(
     "工具行:只保留「配置」一个行内主按钮,其余动作(同步/状态/详情/选模)收进「⋯」",
@@ -672,6 +709,10 @@ async function runScenarios(cdp) {
   // ---- 接入详情弹窗 ----
   await evaluate(`document.getElementById('btn-agent-inventory').click()`);
   check("接入详情弹窗打开", await waitFor(`[...document.querySelectorAll('.modal-overlay')].some(o => o.textContent.includes('接入详情'))`));
+  check(
+    "接入详情:每个 Agent 卡片带品牌图标",
+    await waitFor(`(() => { const o = [...document.querySelectorAll('.modal-overlay')].pop(); const cards = [...o.querySelectorAll('.inventory-agent')]; return cards.length > 0 && cards.every((c) => !!c.querySelector('.inventory-title-logo svg')); })()`),
+  );
   check(
     "接入详情列出 Codex / Claude 与实际+期望 baseUrl",
     await waitFor(`(() => {
