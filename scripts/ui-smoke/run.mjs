@@ -381,6 +381,29 @@ async function runScenarios(cdp) {
     await waitFor(`(() => { const c = JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']); const s = c.profiles[0].selectedModels; return document.getElementById('model-count')?.textContent === '15 个模型' && document.getElementById('model-selected-info')?.textContent === '已选 15 / 15' && Array.isArray(s) && s.length === 15 && !s.includes('tmp-new-model'); })()`),
   );
 
+  // 回归:模型多(40+)时 .models-list 是 flex column,行高不能被压缩成一条线
+  await evaluate(`(() => { for (let i = 0; i < 30; i++) window.__MOCK__.gatewayModels.push('extra-model-' + i); document.getElementById('btn-fetch').click(); return true; })()`);
+  check(
+    "重新拉取 45 个模型:全部渲染、列表可滚动",
+    await waitFor(`document.querySelectorAll('#models-list .model-pick-row').length === 45 && document.getElementById('model-count')?.textContent === '45 个模型' && document.getElementById('model-selected-info')?.textContent === '已选 45 / 45'`),
+  );
+  const denseInfo = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
+    const hs = rows.map((r) => Math.round(r.getBoundingClientRect().height));
+    const list = document.getElementById('models-list');
+    return { min: Math.min(...hs), max: Math.max(...hs), scrollable: list.scrollHeight > list.clientHeight };
+  })()`);
+  check(
+    "模型多时行高保持 34px(不被 flex 压缩)且列表可滚动",
+    denseInfo.min === 34 && denseInfo.max === 34 && denseInfo.scrollable,
+    JSON.stringify(denseInfo),
+  );
+  await evaluate(`(() => { window.__MOCK__.gatewayModels.splice(window.__MOCK__.gatewayModels.length - 30); document.getElementById('btn-fetch').click(); return true; })()`);
+  check(
+    "移除 30 个模型再拉取:恢复 15 个、行高仍 34px",
+    await waitFor(`document.querySelectorAll('#models-list .model-pick-row').length === 15 && document.getElementById('model-count')?.textContent === '15 个模型' && [...document.querySelectorAll('#models-list .model-pick-row')].every((r) => Math.round(r.getBoundingClientRect().height) === 34)`),
+  );
+
   // 「⋯」悬浮:展示完整模型详情(上下文 / 最大输出 / 单价 / 缓存 / 能力)
   await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-pro"] .model-row-more').dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }))`);
   check(

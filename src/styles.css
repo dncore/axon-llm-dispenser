@@ -382,8 +382,10 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .model-select-row .btn { padding: 3px 8px; }
 .model-selected-info { margin-left: auto; white-space: nowrap; }
 
-/* 模型行:Notion 式扁平列表(悬停高亮,不做逐行描边) */
+/* 模型行:Notion 式扁平列表(悬停高亮,不做逐行描边);
+   flex-shrink:0:列表是 flex column,模型多(40+)时不能被压缩行高 */
 .model-row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1376,6 +1378,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .picker-filter { flex: 1; min-width: 0; }
 .picker-counter { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .picker-row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1499,7 +1502,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .inventory-modal { width: min(980px, 100%); max-height: min(84vh, 760px); }
 .inventory-summary { font-size: 12px; color: var(--muted); margin-bottom: 10px; flex-shrink: 0; }
 .inventory-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
-.inventory-agent { border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 10px 12px; background: var(--surface-2); }
+.inventory-agent { flex-shrink: 0; border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 10px 12px; background: var(--surface-2); }
 .inventory-head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
 .inventory-head strong { font-size: 13px; }
 .inventory-title { display: flex; align-items: center; gap: 7px; }
