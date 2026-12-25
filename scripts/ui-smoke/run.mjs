@@ -508,33 +508,32 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   check("ESC 关闭详情弹窗", await waitFor(`!document.querySelector('.agent-detail-modal')`));
 
-  // 布局(窗口 1440x920,同 tauri.conf.json 默认尺寸):每行列网格对齐(图标/名字/状态/特殊/额外/操作),
-  // 缺失项留空白占位,不折行、不溢出卡片
+  // 布局(窗口 1440x920,同 tauri.conf.json 默认尺寸):
+  // 图标 | 名字 | 特殊选项(整组靠右) | 接入状态 | 操作 —— 接入状态与操作按钮栏右对齐
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
     const b = (sel) => { const el = t.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), r: Math.round(r.right), w: Math.round(r.width), y: Math.round(r.y), h: Math.round(r.height) }; };
     const body = t.closest('.card-body').getBoundingClientRect();
-    const name = b('.tool-name'), status = b('.tool-status'), special = b('.tool-special'), account = b('.tool-account-cell'), proxy = b('.tool-proxy-cell'), act = b('.tool-actions'), cfg = b('[id$="-config"]'), more = b('.btn-more');
+    const name = b('.tool-name'), opts = b('.tool-opts'), status = b('.tool-status'), special = b('.tool-special'), account = b('.tool-account-cell'), proxy = b('.tool-proxy-cell'), act = b('.tool-actions'), cfg = b('[id$="-config"]'), more = b('.btn-more');
     return {
       id: t.id, row: Math.round(t.getBoundingClientRect().height),
-      name, status, special, account, proxy, act, cfg, more,
+      name, opts, status, special, account, proxy, act, cfg, more,
       sameLine: Math.abs(status.y - name.y) < 16 && Math.abs(act.y - name.y) < 16,
       overflow: Math.round(act.r - body.right), vw: innerWidth,
     };
   }))()`);
   check(
-    "布局:工具行 7 列跨行对齐且右对齐(接入状态紧贴操作左侧;角标/账号/代理排在最后)+ 不溢出卡片",
+    "布局:接入状态与操作栏右对齐(右缘跨行一致),特殊选项在名字与操作栏之间靠右",
     layout.length > 0 && layout.every((r) => r.sameLine && r.overflow <= 0) &&
       new Set(layout.map((r) => r.name.x)).size === 1 &&
       new Set(layout.map((r) => r.status.r)).size === 1 &&
-      new Set(layout.map((r) => r.special.r)).size === 1 &&
-      new Set(layout.map((r) => r.account.r)).size === 1 &&
-      new Set(layout.map((r) => r.proxy.r)).size === 1 &&
       new Set(layout.map((r) => r.cfg.x)).size === 1 &&
       new Set(layout.map((r) => r.more.x)).size === 1 &&
       new Set(layout.map((r) => r.row)).size === 1 &&
-      // 列序:接入状态 → 操作(配置/⋯) → 角标 → 账号模式 → 代理
-      layout.every((r) => r.status.r <= r.act.x && r.act.r <= r.special.x && r.special.r <= r.account.x && r.account.r <= r.proxy.x),
-    `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} status.r=${[...new Set(layout.map((r) => r.status.r))]} act.x=${[...new Set(layout.map((r) => r.act.x))]} special.r=${[...new Set(layout.map((r) => r.special.r))]} account.r=${[...new Set(layout.map((r) => r.account.r))]} proxy.r=${[...new Set(layout.map((r) => r.proxy.r))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
+      // 列序:名字 → 特殊选项(整组) → 接入状态 → 操作(配置/⋯),且选项整组靠右贴着接入状态列
+      layout.every((r) => r.name.r <= r.opts.x && r.opts.r <= r.status.x && r.status.r <= r.act.x && r.act.r === r.more.r) &&
+      // 选项组内的控件都落在组内(空单元格 rect 为 0,不参与)
+      layout.every((r) => [r.special, r.account, r.proxy].filter((c) => c && c.r > 0).every((c) => c.r <= r.opts.r + 1 && c.x >= r.opts.x - 1)),
+    `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} opts.r=${[...new Set(layout.map((r) => r.opts.r))]} status.r=${[...new Set(layout.map((r) => r.status.r))]} act.x=${[...new Set(layout.map((r) => r.act.x))]} act.r=${[...new Set(layout.map((r) => r.act.r))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
   );
   // 工具接入:表头行 = 对应列名(与数据列同一套网格严格对齐);全局操作在标题行,不再占表头位置
   const headInfo = await evaluate(`(() => {
@@ -542,12 +541,12 @@ async function runScenarios(cdp) {
     const head = document.querySelector('.tools-head');
     const ths = [...head.querySelectorAll('.th')].map((el) => ({ ...R(el), text: el.textContent.trim() }));
     const row = document.querySelector('#tool-claude');
-    const cells = ['.agent-install', '.tool-name', '.tool-status', '.tool-actions', '.tool-special', '.tool-account-cell', '.tool-proxy-cell'].map((s) => R(row.querySelector(s)));
+    const cells = ['.agent-install', '.tool-name', '.tool-opts', '.tool-status', '.tool-actions'].map((s) => R(row.querySelector(s)));
     return {
       ths,
       cells,
-      // 右对齐列(接入状态/操作/角标/账号/代理)比右缘;图标与 Agent 列比整列盒
-      sameGrid: ths.every((t, i) => t.r === cells[i].r && (i >= 2 || t.x === cells[i].x)),
+      // 右对齐列(选项/接入状态/操作)比右缘;图标与 Agent 列比左缘(Agent 列是 1fr,宽度随选项列变化)
+      sameGrid: ths.every((t, i) => (i >= 2 ? t.r === cells[i].r : t.x === cells[i].x)),
       toolbarGone: !document.querySelector('.tools-toolbar'),
       invInTitle: !!document.getElementById('btn-agent-inventory')?.closest('.tools-title-right'),
       refreshInTitle: !!document.getElementById('btn-refresh-all-models')?.closest('.tools-title-right'),
@@ -560,9 +559,9 @@ async function runScenarios(cdp) {
     await evaluate(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 540`),
   );
   check(
-    "工具接入:表头 7 列与数据列严格对齐(Agent/接入状态/操作/角标/账号模式/代理),旧工具栏已移除",
+    "工具接入:表头列与数据列严格对齐(Agent/选项/接入状态/操作),旧工具栏已移除",
     headInfo.sameGrid && headInfo.toolbarGone && headInfo.invInTitle && headInfo.refreshInTitle && headInfo.upgradeInTitle && headInfo.headInBody &&
-      headInfo.ths.map((t) => t.text).join('|') === '|Agent|接入状态|操作|角标|账号模式|代理',
+      headInfo.ths.map((t) => t.text).join('|') === '|Agent|选项|接入状态|操作',
     JSON.stringify(headInfo.ths.map((t) => `${t.text}@${t.x}-${t.r}`)),
   );
   // 表头 sticky:滚动工具列表后仍贴在容器顶部

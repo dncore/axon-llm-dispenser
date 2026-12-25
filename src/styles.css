@@ -744,16 +744,20 @@ button:focus:not(:focus-visible) { outline: none; }
    同一列跨行纵向对齐,缺失项留空白占位(空的 grid 单元格) */
 .tool-main {
   display: grid;
-  /* 图标 | 名字(1fr) | 接入状态 | 操作(配置/⋯) | 特殊角标 | 账号模式 | 代理开关 */
-  grid-template-columns: 30px minmax(0, 1fr) 64px 76px 48px 120px 56px;
-  column-gap: 8px;
+  /* 图标 | 名字(1fr) | 特殊选项(整组靠右, auto) | 接入状态 | 操作(配置/⋯) */
+  grid-template-columns: 30px minmax(0, 1fr) auto 64px 76px;
+  column-gap: 10px;
   align-items: center;
   min-height: 28px;
 }
 .tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-2); }
-.tool-special, .tool-account-cell, .tool-proxy-cell { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; overflow: hidden; }
-/* 账号模式切换独占一列:不再需要和代理开关之间的右间距 */
-.tool-account-cell .seg { margin-right: 0; }
+/* 特殊选项整组:角标(pi ext / codex 待重启) · 账号模式 · 代理开关,统一靠右排在接入状态左侧 */
+.tool-opts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.tool-opts > :empty { display: none; } /* 该 agent 没有这类选项时不占位、不留空隙 */
+.tool-special { display: flex; align-items: center; gap: 4px; }
+.tool-account-cell, .tool-proxy-cell { display: flex; align-items: center; }
+/* 账号模式切换与代理开关同组:组内间距由 .tool-opts 的 gap 控制 */
+.tool-opts .seg { margin-right: 0; }
 /* 行内状态小标签:已接入(绿)/ 待更新(橙)/ 未接入(灰)/ 官方账号(蓝)/ 检测中 */
 .tool-status {
   flex: none;
@@ -919,15 +923,15 @@ button:focus:not(:focus-visible) { outline: none; }
 /* 工具接入标题行右侧:全局操作(接入详情 / 同步模型 / 升级)+ 帮助图标 */
 .tools-title-right { display: flex; align-items: center; gap: 4px; }
 .tools-title-right .help-tip { margin-left: 4px; }
-/* 工具接入表头:与 .tool-main 同一套 7 列网格(图标|Agent|接入状态|操作|角标|账号模式|代理),
+/* 工具接入表头:与 .tool-main 同一套列网格(图标|Agent|选项|接入状态|操作),
    放在 card-body 内 sticky 吸顶,列宽与数据行严格一致 */
 .tools-head {
   position: sticky;
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 64px 76px 48px 120px 56px;
-  column-gap: 8px;
+  grid-template-columns: 30px minmax(0, 1fr) auto 64px 76px;
+  column-gap: 10px;
   align-items: center;
   margin: 0 -8px 2px;
   padding: 0 8px 4px;
