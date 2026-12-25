@@ -188,7 +188,7 @@ node scripts/axon-mcp.mjs --print-config
 
 canonical 模型表只记模型官方规格；某些网关/渠道的实测行为与规格不符，修正在 `GATEWAY_OVERLAYS`（配置侧）和 `gpt6_caps()`（代理侧）两处本地层处理，不入 canonical、不受 `sync:models` 覆盖。
 
-已覆盖：`/responses` 不执行工具调用、`gpt-6-sol` 族拒收 `none` 档且带工具时拒收采样参数、`gpt-6` 族只认 `max_completion_tokens`、流式请求挂起、渠道轮换导致的随机 400。上游确定不修时，代理会自己在 system 提示词里补齐工具定义并解析回 `tool_calls`。
+已覆盖：`/responses` 不执行工具调用、`gpt-6-sol` 族拒收 `none` 档且带工具时拒收采样参数、`gpt-6` 族只认 `max_completion_tokens`、流式请求挂起、渠道轮换导致的随机 400，以及坏历史快照的容错（空/缺失的 `function_call.arguments` 归一 `"{}"`、被打断的 tool-call 块重排、带内 422 的首帧状态码与详细错误回放）。上游确定不修时，代理会自己在 system 提示词里补齐工具定义并解析回 `tool_calls`。
 
 各客户端的实测可用性与残余限制见 **[docs/GATEWAY-COMPAT.md](docs/GATEWAY-COMPAT.md)**。
 
