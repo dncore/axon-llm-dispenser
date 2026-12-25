@@ -13,9 +13,9 @@
     "windows": [
       {
         "title": "Axon",
-        "width": 1280,
+        "width": 1440,
         "height": 920,
-        "minWidth": 1280,
+        "minWidth": 1320,
         "minHeight": 800,
         "resizable": true,
         "theme": "Light",

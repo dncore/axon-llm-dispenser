@@ -136,6 +136,24 @@
     detect_cli: () => null,
     detect_cli_in: () => null,
     agent_check: () => [],
+    // 「AI 应用门户」:扫码登录 → 返回 Mock API Key;价格返回三条(其余模型继续用 canonical 参考价)
+    portal_login: () => {
+      state.portalLoginCalls = (state.portalLoginCalls || 0) + 1;
+      return { apiKey: "user_portal_mock_key_0001", portal: "https://portal.example", hasSession: true };
+    },
+    portal_key: () => state.portalKeyResult || null,
+    portal_pricing: () => ({
+      ok: true,
+      cached: false,
+      source: "/api/tops/models",
+      models: {
+        "deepseek-v4-flash": { input: 1, output: 2 },
+        "glm-5.3": { input: 6, output: 22 },
+        "kimi-k3": { input: 4, output: 21 },
+      },
+    }),
+    portal_logout: () => null,
+    portal_status: () => ({ hasSession: false }),
     agent_update: () => null,
     agent_install: () => null,
     pi_extensions_update: () => null,

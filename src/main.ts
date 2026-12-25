@@ -52,6 +52,8 @@ type FocusedAgent = { tool: string; name: string };
 type AgentConfigCheck = Awaited<ReturnType<typeof flows.detectAgentConfig>>;
 let focusedAgent: FocusedAgent | null = null;
 let focusedModels: AgentModel[] = []; // 从配置读到的原始条目(取 note、判断是否改动)
+/** 门户模型价格(输入/输出 每 1M tokens,来自「AI 应用门户」);有则优先于 canonical 参考价。 */
+let portalPricing: Record<string, { input: number; output: number }> | null = null;
 let focusedDraft: string[] = []; // 编辑草稿:增删改后点「保存」才写盘
 let focusedEditable = false;
 let focusedReason = "";
@@ -187,7 +189,7 @@ function build(): void {
       field("Provider 名", "input-provider", "各工具中的路由名(默认 axon)", "axon"),
       field("显示名", "input-display", "axon", ""),
     ]),
-    field("Base URL", "input-base", "OpenAI 兼容网关地址,如 https://gateway.example/v1", ""),
+    field("Base URL", "input-base", BRAND.gatewayUrl || "OpenAI 兼容网关地址,如 https://gateway.example/v1", ""),
     h("div", { id: "proxy-endpoint-hint", class: "hint proxy-endpoint-hint", hidden: "hidden" }, []),
     field("API Key", "input-key", "网关凭据", "", "password", true),
     endpointSection("Anthropic 端点", "input-anthropic", "留空自动推导:/api/v1 → /api/anthropic", "Claude 专用；留空时根据 Base URL 自动推导。"),
@@ -263,22 +265,7 @@ function build(): void {
         h("span", { class: "th th-right" }, ["代理"]),
       ]),
 
-      toolCard("claude", "Claude Code", ["config", "detail", "restore"], { proxy: claudeProxySwitch() }),
-      toolCard(
-        "codex",
-        "Codex",
-        ["config", "detail", "refresh", "models", "restore"],
-        { account: codexAccountToggle(), proxy: codexProxySwitch() },
-      ),
-      toolCard("dsh", "DeepSeek Harness (dsh)", ["config", "detail", "refresh", "restore"]),
-      toolCard("pi", "Pi agent", ["config", "detail", "restore"]),
-      toolCard("omp", "Oh My Pi", ["config", "detail", "refresh", "restore"]),
-      toolCard("reasonix", "Reasonix", ["config", "detail", "refresh", "token", "authoff", "restore"]),
-      toolCard("opencode", "OpenCode", ["config", "detail", "refresh", "restore"]),
-      toolCard("grok", "Grok", ["config", "detail", "refresh", "restore"]),
-      toolCard("workbuddy", "WorkBuddy", ["config", "detail", "refresh", "restore"]),
-      toolCard("codebuddy", "CodeBuddy", ["config", "detail", "refresh", "restore"]),
-      toolCard("hermes", "Hermes", ["config", "detail", "refresh", "restore"]),
+      ...buildToolRows(),
     ]),
     h("div", { class: "card-overlay" }, [overlayCta()]),
   ]);
@@ -1584,6 +1571,31 @@ let actionResizeTimer = 0;
 /** 桌面应用(无 CLI 可检测):不参与安装/升级检测,只做配置一致性检测。 */
 const DESKTOP_TOOLS = new Set(["workbuddy", "codebuddy"]);
 
+/** Agent 列表按名称排序(大小写不敏感;如 Claude Code → CodeBuddy → Codex → DeepSeek Harness …)。 */
+function byToolName(a: { name: string }, b: { name: string }): number {
+  return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+}
+
+/** 构建「工具接入」的全部工具行:顺序按 Agent 名称排序(与 toolSpecs 保持一致)。 */
+function buildToolRows(): El[] {
+  const defs: Array<{ id: string; name: string; actions: string[]; extras?: { account?: El | null; proxy?: El | null } }> = [
+    { id: "claude", name: "Claude Code", actions: ["config", "detail", "restore"], extras: { proxy: claudeProxySwitch() } },
+    { id: "codex", name: "Codex", actions: ["config", "detail", "refresh", "models", "restore"], extras: { account: codexAccountToggle(), proxy: codexProxySwitch() } },
+    { id: "dsh", name: "DeepSeek Harness (dsh)", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "pi", name: "Pi agent", actions: ["config", "detail", "restore"] },
+    { id: "omp", name: "Oh My Pi", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "reasonix", name: "Reasonix", actions: ["config", "detail", "refresh", "token", "authoff", "restore"] },
+    { id: "opencode", name: "OpenCode", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "grok", name: "Grok", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "workbuddy", name: "WorkBuddy", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "codebuddy", name: "CodeBuddy", actions: ["config", "detail", "refresh", "restore"] },
+    { id: "hermes", name: "Hermes", actions: ["config", "detail", "refresh", "restore"] },
+  ].sort(byToolName);
+  const rows = defs.map((d) => toolCard(d.id, d.name, d.actions, d.extras));
+  toolSpecs.sort(byToolName);
+  return rows;
+}
+
 function toolCard(
   id: string,
   name: string,
@@ -2181,7 +2193,8 @@ function openInventoryModal(): void {
 
   function render(): void {
     list.replaceChildren();
-    for (const inv of inventories) {
+    const sorted = [...inventories].sort((a, b) => a.label.localeCompare(b.label, "en", { sensitivity: "base" }));
+    for (const inv of sorted) {
       const selSet = selections.get(inv.tool);
       if (selSet) {
         for (const n of [...selSet]) {
@@ -2815,7 +2828,9 @@ function modelInfoTip(r: ModelRow, m: ResolvedModel): El {
   if (r.ownedBy) rows.push(kv("供应商", r.ownedBy));
   rows.push(kv("上下文", `${m.contextWindow.toLocaleString("en-US")} tokens`));
   rows.push(kv("最大输出", `${m.maxTokens.toLocaleString("en-US")} tokens`));
-  if (c.input > 0 || c.output > 0) rows.push(kv("单价", `输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)`));
+  const pp = portalPricing?.[r.id];
+  if (pp) rows.push(kv("门户价", `输入 ¥${fmtPrice(pp.input)} / 输出 ¥${fmtPrice(pp.output)}(每 1M tokens)`));
+  if (c.input > 0 || c.output > 0) rows.push(kv(pp ? "官网价" : "单价", `输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)`));
   if (c.cacheRead > 0 || c.cacheWrite > 0) rows.push(kv("缓存单价", `读 $${fmtPrice(c.cacheRead)} / 写 $${fmtPrice(c.cacheWrite)}`));
   rows.push(kv("能力", `${m.reasoning ? "支持推理" : "非推理"} · 输入 ${m.input.join(" + ")}`));
   if (!isKnownModel(r.id)) rows.push(h("div", { class: "tip-note" }, ["未命中模型元数据表,以上规格按 id 推断"]));
@@ -2904,11 +2919,22 @@ function modelRowEl(r: ModelRow): El {
   // 三列定宽(对齐成表格列):上下文/输出 | 单价 | 供应商;缺值用「—」占位保持列对齐
   const c = meta.cost;
   const hasCost = c.input > 0 || c.output > 0;
+  const pp = portalPricing?.[r.id];
   const ctxText = `${fmtTokensCompact(meta.contextWindow)}/${fmtTokensCompact(meta.maxTokens)}`;
-  const priceText = hasCost ? `$${fmtPrice(c.input)}/$${fmtPrice(c.output)}` : "—";
+  // 价格优先用门户(公司计费口径,¥),没有则退回 canonical 官方参考价($)
+  const priceText = pp
+    ? `¥${fmtPrice(pp.input)}/¥${fmtPrice(pp.output)}`
+    : hasCost
+      ? `$${fmtPrice(c.input)}/$${fmtPrice(c.output)}`
+      : "—";
+  const priceTitle = pp
+    ? `门户价 输入 ¥${fmtPrice(pp.input)} / 输出 ¥${fmtPrice(pp.output)}(每 1M tokens)`
+    : hasCost
+      ? `官方参考价 输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)`
+      : "无单价元数据";
   const groups: El[] = [
     h("span", { class: "mrow-g mrow-ctx", title: `上下文 ${meta.contextWindow.toLocaleString("en-US")} / 最大输出 ${meta.maxTokens.toLocaleString("en-US")} tokens` }, [ctxText]),
-    h("span", { class: `mrow-g mrow-price${hasCost ? "" : " mrow-empty"}`, title: hasCost ? `输入 $${fmtPrice(c.input)} / 输出 $${fmtPrice(c.output)}(每 1M tokens)` : "无单价元数据" }, [priceText]),
+    h("span", { class: `mrow-g mrow-price${pp ? " mrow-portal" : hasCost ? "" : " mrow-empty"}`, title: priceTitle }, [priceText]),
     h("span", { class: `mrow-g mrow-owner model-row-owner${r.ownedBy ? "" : " mrow-empty"}`, title: r.ownedBy ? `供应商 ${r.ownedBy}` : "未知供应商" }, [r.ownedBy ?? "—"]),
   ];
 
@@ -2987,9 +3013,9 @@ function setModelRows(rows: ModelRow[], opts?: { selectNew?: boolean }): void {
 // 模型列表侧边栏:宽度可拖动 + 记忆(限最小/最大宽度)
 // ---------------------------------------------------------------------------
 
-const MODELS_PANE_DEFAULT = 468;
-const MODELS_PANE_MIN = 360;
-const MODELS_PANE_MAX = 600;
+const MODELS_PANE_DEFAULT = 540;
+const MODELS_PANE_MIN = 420;
+const MODELS_PANE_MAX = 680;
 let modelsPaneWidth = MODELS_PANE_DEFAULT;
 
 function clampModelsPaneWidth(w: number): number {
@@ -3056,6 +3082,7 @@ function initModelsPaneResize(): void {
     persistWidth();
   });
   applyModelsPaneWidth(config.modelsPaneWidth ?? MODELS_PANE_DEFAULT);
+  void refreshPortalPricing();
 }
 
 /** 连接状态点(标题行右侧):灰=未测试,蓝脉冲=连接中,绿=成功,红=失败。 */
@@ -3076,6 +3103,7 @@ async function fetchAndRenderModels(): Promise<void> {
       shown = info.filter((m) => !flows.isDoubaoModel(m.id));
     }
     setModelRows(shown, { selectNew: true });
+    void refreshPortalPricing();
     config.models = shown.map((m) => ({ id: m.id, ownedBy: m.ownedBy })); // 持久化,避免刷新/升级后模型项丢失
     setConnStatus("ok", `连接成功,拉取到 ${info.length} 个模型(展示 ${shown.length})`);
     notify(`连接成功,拉取到 ${info.length} 个模型(展示 ${shown.length})`, "info");
@@ -3822,6 +3850,112 @@ function renderProfileList(): void {
   if (setBtn) setBtn.hidden = !!cur && cur.id === config.activeProfileId;
 }
 
+// ---------------------------------------------------------------------------
+// 「AI 应用门户」:飞书扫码取 API Key(连接管理) + 模型价格(模型列表里的 ¥ 单价)
+// ---------------------------------------------------------------------------
+
+/** 当前生效的门户地址:构建期注入(BRAND.portalUrl)优先,其次是用户填过并落盘的 config.portalUrl。 */
+function portalBase(): string {
+  return (BRAND.portalUrl || config.portalUrl || "").trim();
+}
+
+let portalPricingBusy = false;
+
+/** 拉门户模型价格(输入/输出 每 1M tokens;Rust 侧缓存 24h,refresh=true 强制重拉)。
+ *  拉不到(未登录/门户不可达)就静默退回 canonical 参考价。 */
+async function refreshPortalPricing(refresh = false): Promise<void> {
+  const base = portalBase();
+  if (!base || portalPricingBusy) return;
+  portalPricingBusy = true;
+  try {
+    const r = await bridge.portalPricing(base, refresh);
+    if (r?.ok && r.models && Object.keys(r.models).length > 0) {
+      portalPricing = r.models;
+      renderModelsList();
+    }
+  } catch {
+    /* 静默:保留现有显示 */
+  } finally {
+    portalPricingBusy = false;
+  }
+}
+
+/** 把门户拿到的 Key 填进当前连接表单,并自动走「保存」流程(校验连接 → 拉模型 → 落盘)。 */
+function applyPortalKey(base: string, key: string): void {
+  config.portalUrl = base;
+  const keyEl = $("input-key") as HTMLInputElement;
+  keyEl.value = key;
+  keyEl.classList.remove("invalid");
+  keyEl.removeAttribute("aria-invalid");
+  const baseEl = $("input-base") as HTMLInputElement;
+  if (!baseEl.value.trim() && BRAND.gatewayUrl) baseEl.value = BRAND.gatewayUrl;
+  notify("已从门户获取 API Key,正在验证连接…", "info");
+  void refreshPortalPricing(true);
+  $("btn-save").click(); // 与手动点「保存」同一条路径:校验 → 去重 → 设为当前 → 拉模型 → 落盘
+}
+
+/** 「飞书扫码获取 API Key」弹窗:先试已存门户会话静默取 Key,没有会话才开窗口扫码。 */
+function openPortalLogin(): void {
+  const defaultPortal = portalBase();
+  const overlay = h("div", { class: "modal-overlay" }, []);
+  const input = h("input", {
+    id: "portal-url-input",
+    class: "input",
+    type: "text",
+    placeholder: "门户地址,如 https://portal.example.com",
+    value: defaultPortal,
+  }) as HTMLInputElement;
+  const status = h("div", { id: "portal-login-status", class: "hint portal-login-status" }, [
+    defaultPortal ? "点击「开始登录」:已登录过会直接刷新 Key;否则会打开登录窗口,用飞书扫码即可" : "先填写门户地址,再点「开始登录」",
+  ]);
+  const start = h("button", { id: "btn-portal-start", class: "btn", type: "button" }, ["开始登录"]) as HTMLButtonElement;
+  const cancel = h("button", { class: "btn btn-ghost", type: "button" }, ["取消"]);
+  const modal = h("div", { class: "modal modal-sm" }, [
+    h("h3", {}, ["飞书扫码获取 API Key"]),
+    h("div", { class: "modal-sub" }, ["用飞书扫码登录「AI 应用门户」后,自动读取你在门户里的 API Key 并填入当前连接。"]),
+    h("label", { class: "field" }, [h("span", { class: "field-label" }, ["门户地址"]), input]),
+    status,
+    h("div", { class: "modal-footer" }, [cancel, start]),
+  ]);
+  overlay.append(modal);
+  document.body.append(overlay);
+  const close = (): void => overlay.remove();
+  cancel.addEventListener("click", close);
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) close();
+  });
+  input.addEventListener("input", () => input.classList.remove("invalid"));
+
+  start.addEventListener("click", () => {
+    const base = input.value.trim();
+    if (!base) {
+      input.classList.add("invalid");
+      input.focus();
+      status.textContent = "请填写门户地址";
+      return;
+    }
+    start.disabled = true;
+    status.textContent = "正在检查门户会话…";
+    void (async () => {
+      try {
+        const key = await bridge.portalKey(base).catch(() => null);
+        if (key) {
+          applyPortalKey(base, key);
+          close();
+          return;
+        }
+        status.textContent = "请在打开的窗口里用飞书扫码登录…";
+        const res = await bridge.portalLogin(base);
+        applyPortalKey(base, res.apiKey);
+        close();
+      } catch (e) {
+        status.textContent = `登录未完成:${e}`;
+        start.disabled = false;
+      }
+    })();
+  });
+}
+
 /** 打开连接管理;表单节点从 hidden host 移入弹层(关闭时移回)。 */
 function openProfileModal(): void {
   if (profileOverlay) {
@@ -3836,6 +3970,7 @@ function openProfileModal(): void {
     h("div", { id: "profile-list", class: "profile-list" }, []),
     h("div", { class: "profile-detail" }, [h("div", { id: "profile-detail-title", class: "profile-detail-title" }, [])]),
     h("div", { class: "modal-footer" }, [
+      h("button", { id: "btn-profile-portal", class: "btn btn-ghost", type: "button", title: "用飞书扫码登录「AI 应用门户」,自动获取你的 API Key 并填入当前连接(随后自动保存并验证)" }, ["飞书扫码获取 Key"]),
       h("button", { id: "btn-profile-import", class: "btn btn-ghost", type: "button", title: "读取本机已安装 Agent 配置里的 custom provider,保存为连接配置(保存前会二次确认)" }, ["读取已安装 Agent 配置"]),
       h("button", { id: "btn-profile-new", class: "btn btn-ghost", type: "button" }, ["新建配置"]),
       h("button", { id: "btn-profile-close", class: "btn btn-ghost", type: "button" }, ["关闭"]),
@@ -3861,6 +3996,7 @@ function openProfileModal(): void {
     renderProfileList();
   });
   $("btn-profile-import").addEventListener("click", () => void run("读取已安装 Agent 配置", importProfilesFromAgents));
+  $("btn-profile-portal").addEventListener("click", () => openPortalLogin());
   const p = editingProfile();
   if (p) fillFormFromProfile(p);
   renderProfileList();

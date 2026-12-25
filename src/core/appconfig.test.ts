@@ -207,6 +207,17 @@ describe("模型勾选与侧边栏宽度(selectedModels / modelsPaneWidth)", () 
   });
 });
 
+describe("门户地址(portalUrl)", () => {
+  it("portalUrl 是全局设置:落盘/回读一致", () => {
+    const cfg = migrateAppConfig({ provider: "axon", baseUrl: "https://gw/v1", apiKey: "k", portalUrl: " https://portal.example " });
+    expect(cfg.portalUrl).toBe("https://portal.example");
+    const out = serializeAppConfig(cfg);
+    expect(out.portalUrl).toBe("https://portal.example");
+    expect(migrateAppConfig(out).portalUrl).toBe("https://portal.example");
+    expect(migrateAppConfig({ provider: "axon" }).portalUrl).toBeUndefined();
+  });
+});
+
 describe("rememberProvider", () => {
   it("只增不减且去重(改名后旧名保留)", () => {
     let cfg = migrateAppConfig({});

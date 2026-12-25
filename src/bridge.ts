@@ -148,6 +148,46 @@ export function fetchModels(baseUrl: string, apiKey: string): Promise<ModelInfo[
 }
 
 // ---------------------------------------------------------------------------
+// 「AI 应用门户」:飞书扫码取 API Key + 模型价格
+// ---------------------------------------------------------------------------
+
+export type PortalLoginResult = { apiKey: string; portal: string; hasSession: boolean };
+export type PortalPricingResult = {
+  ok: boolean;
+  models?: Record<string, { input: number; output: number }>;
+  source?: string;
+  cached?: boolean;
+  fetchedAt?: string;
+  error?: string;
+};
+export type PortalStatusResult = { hasSession: boolean; portal?: string; savedAt?: string };
+
+/** 打开内嵌窗口走门户的飞书扫码登录,返回读到的个人 API Key(用户关窗/超时会 reject)。 */
+export function portalLogin(portalBase: string): Promise<PortalLoginResult> {
+  return invoke<PortalLoginResult>("portal_login", { portalBase });
+}
+
+/** 用已存门户会话静默取 Key(不用再扫码);无会话/过期返回 null。 */
+export function portalKey(portalBase: string): Promise<string | null> {
+  return invoke<string | null>("portal_key", { portalBase });
+}
+
+/** 读门户模型价格(每 1M tokens 的输入/输出);refresh=true 跳过 24h 缓存强制重拉。 */
+export function portalPricing(portalBase: string, refresh = false): Promise<PortalPricingResult> {
+  return invoke<PortalPricingResult>("portal_pricing", { portalBase, refresh });
+}
+
+/** 删除门户会话与价格缓存。 */
+export function portalLogout(): Promise<void> {
+  return invoke("portal_logout");
+}
+
+/** 门户会话状态(是否已登录过)。 */
+export function portalStatus(portalBase?: string): Promise<PortalStatusResult> {
+  return invoke<PortalStatusResult>("portal_status", { portalBase: portalBase ?? null });
+}
+
+// ---------------------------------------------------------------------------
 // 桌面客户端(ChatGPT / Codex)检测与重启
 // ---------------------------------------------------------------------------
 

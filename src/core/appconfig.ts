@@ -52,8 +52,10 @@ export type AppConfig = {
   selectedModels?: string[];
   codexListed?: string[];
   codexKnown?: string[];
-  /** 左侧模型列表侧边栏宽度(px);拖动列边界后记忆,缺省 468。 */
+  /** 左侧模型列表侧边栏宽度(px);拖动列边界后记忆,缺省 520。 */
   modelsPaneWidth?: number;
+  /** 「AI 应用门户」地址(飞书扫码取 API Key / 模型价格);部署期未注入时由用户填写。 */
+  portalUrl?: string;
   /** Codex 账号模式:官方账号 / 自建网关(默认)。 */
   codexAccount: CodexAccount;
   /** 本 app 曾用过的 provider 路由名(含已改名的):Codex 目录归属判定用,只增不减。 */
@@ -326,6 +328,9 @@ export function migrateAppConfig(parsed: unknown): AppConfig {
   if (typeof src.modelsPaneWidth === "number" && Number.isFinite(src.modelsPaneWidth) && src.modelsPaneWidth > 0) {
     cfg.modelsPaneWidth = src.modelsPaneWidth;
   }
+  if (typeof src.portalUrl === "string" && src.portalUrl.trim()) {
+    cfg.portalUrl = src.portalUrl.trim();
+  }
   if (active.models) cfg.models = active.models.map((m) => ({ ...m }));
   if (active.selectedModels) cfg.selectedModels = [...active.selectedModels];
   if (active.codexListed) cfg.codexListed = [...active.codexListed];
@@ -368,6 +373,7 @@ export function serializeAppConfig(cfg: AppConfig): Record<string, unknown> {
   if (remembered.models) out.models = remembered.models;
   if (remembered.selectedModels) out.selectedModels = [...remembered.selectedModels];
   if (remembered.modelsPaneWidth) out.modelsPaneWidth = remembered.modelsPaneWidth;
+  if (remembered.portalUrl && remembered.portalUrl.trim()) out.portalUrl = remembered.portalUrl.trim();
   if (remembered.codexListed && remembered.codexListed.length > 0) out.codexListed = remembered.codexListed;
   if (remembered.codexKnown && remembered.codexKnown.length > 0) out.codexKnown = remembered.codexKnown;
   if (remembered.codexProxy) out.codexProxy = { enabled: remembered.codexProxy.enabled, port: remembered.codexProxy.port };

@@ -5,6 +5,7 @@ pub mod debug_server;
 mod commands;
 mod desktop_client;
 pub mod mcp_image;
+mod portal;
 pub mod mcp_search;
 pub mod proxy;
 
@@ -165,6 +166,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             // 关闭按钮仅隐藏到托盘;真正退出走托盘「退出并停止代理」。
             if let WindowEvent::CloseRequested { api, .. } = event {
+                // 门户登录窗口:正常关闭(不隐藏、不拦),用它取消登录。
+                if window.label() == portal::LOGIN_WINDOW_LABEL {
+                    return;
+                }
                 let _ = window.hide();
                 // macOS:窗口隐藏后移除 Dock 运行态,只留菜单栏图标。
                 #[cfg(target_os = "macos")]
@@ -254,6 +259,11 @@ pub fn run() {
             debug_server::debug_push_agents,
             debug_server::debug_poll_commands,
             debug_server::debug_post_result,
+            portal::portal_login,
+            portal::portal_key,
+            portal::portal_pricing,
+            portal::portal_logout,
+            portal::portal_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building axon-llm-dispenser");

@@ -10,6 +10,8 @@
 ```ts
 export const BRAND: Brand = {
   mcpDocUrl: pick(import.meta.env.VITE_AXON_MCP_DOC_URL),
+  portalUrl: pick(import.meta.env.VITE_AXON_PORTAL_URL),
+  gatewayUrl: pick(import.meta.env.VITE_AXON_GATEWAY_URL),
 };
 ```
 
@@ -21,6 +23,8 @@ MCP 卡片上的「接口文档」按钮**整条不渲染**——公开构建就
 | 环境变量 | 作用 | 为空时 |
 |---|---|---|
 | `VITE_AXON_MCP_DOC_URL` | MCP 卡片「接口文档」按钮打开的 URL | 按钮不渲染 |
+| `VITE_AXON_PORTAL_URL` | 「AI 应用门户」地址(飞书扫码取 API Key、读模型价格) | 门户地址输入框留空(由用户手填);不预填 |
+| `VITE_AXON_GATEWAY_URL` | 网关 Base URL(填门户 Key 后顺手补全 Base URL、作输入框 placeholder) | 用通用占位文案 |
 
 > 注意:`VITE_` 前缀是 Vite 的硬性要求——只有这个前缀的变量才会被注入前端 bundle。
 

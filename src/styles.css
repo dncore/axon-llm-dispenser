@@ -399,15 +399,15 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .model-row-id { flex: 1; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 左侧模型列表行:勾选框 + 完整 id(永不截断) + 徽标 + 元数据(自动折叠) + ⋯ */
 .model-row-check { flex: 0 0 auto; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-#models-list .model-row { padding: 0 8px; gap: 5px; overflow: hidden; height: 34px; }
+#models-list .model-row { padding: 0 8px; gap: 6px; overflow: hidden; height: 34px; }
 #models-list .model-row-id { flex: 0 0 auto; overflow: visible; text-overflow: clip; }
 #models-list .model-row.is-unchecked .model-row-id { color: var(--muted); }
-.model-row-meta { display: flex; align-items: center; gap: 5px; margin-left: auto; flex: 0 0 auto; }
+.model-row-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: 0 0 auto; }
 .mrow-g { flex: 0 0 auto; font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
-/* 元数据三列定宽(跨行对齐成表格列):上下文/输出 60 | 单价 74 | 供应商 66 */
-.mrow-ctx { width: 60px; }
-.mrow-price { width: 74px; }
-.mrow-owner { width: 66px; overflow: hidden; text-overflow: ellipsis; }
+/* 元数据三列定宽(跨行对齐成表格列):上下文/输出 64 | 单价 88 | 供应商 84 */
+.mrow-ctx { width: 64px; }
+.mrow-price { width: 88px; }
+.mrow-owner { width: 84px; overflow: hidden; text-overflow: ellipsis; }
 /* 模型列表里的供应商列按纯文本渲染(去掉标签底色),整列看起来像表格列 */
 #models-list .mrow-owner { background: transparent; padding: 0; border-radius: 0; }
 .mrow-empty { opacity: .55; }
@@ -840,6 +840,9 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .agent-logo > svg { width: 100%; height: 100%; display: block; }
 .agent-logo.checking { opacity: .35; animation: agent-pulse 1.2s ease-in-out infinite; }
+/* 未安装 CLI:整枚图标置灰(比角标更直观) */
+.agent-logo.missing { filter: grayscale(1); opacity: .5; }
+.agent-logo.missing:hover { opacity: .75; }
 .agent-logo.updating { animation: agent-pulse 1s ease-in-out infinite; } /* 升级/安装中 */
 /* 状态角标:挂在 30px 命中区右下角(品牌图标右缘/下缘之外),只轻触图标圆角空隙 */
 .agent-badge {
@@ -1023,6 +1026,8 @@ button:focus:not(:focus-visible) { outline: none; }
   box-shadow: var(--shadow-2);
 }
 .modal-sm { width: min(440px, 100%); }
+/* 「飞书扫码获取 API Key」弹窗:门户地址输入 + 状态提示 */
+.portal-login-status { margin: 0 0 2px; min-height: 16px; }
 /* 对话框容器只做初始焦点落点,不画整框焦点环;真正的控件仍有自己的焦点环 */
 .modal:focus { outline: none; }
 .modal h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; color: var(--text-2); letter-spacing: -0.01em; flex-shrink: 0; }

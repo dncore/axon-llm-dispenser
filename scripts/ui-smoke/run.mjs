@@ -114,7 +114,7 @@ function serve(webRoot, port) {
 async function launchAndConnect(chromeBin, pageUrl, profileArgs) {
   const cdpPort = await freePort();
   const proc = spawn(chromeBin, [
-    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--window-size=1280,920",
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--window-size=1440,920",
     ...profileArgs,
     `--remote-debugging-port=${cdpPort}`, pageUrl,
   ], { stdio: "ignore" });
@@ -416,7 +416,7 @@ async function runScenarios(cdp) {
   await evaluate(`(() => { window.__MOCK__.modelOwners = { 'deepseek-v4-pro': 'DeepSeek' }; document.getElementById('btn-fetch').click(); return true; })()`);
   check("多归属方:owner 标签出现", await waitFor(`document.querySelectorAll('#models-list .model-row-owner').length === 15`));
 
-  // 拖动列边界到最窄(360px)
+  // 拖动列边界到最窄(420px)
   const dragResizer = (x) => `(() => {
     const rz = document.getElementById('col-resizer');
     const r = rz.getBoundingClientRect();
@@ -427,10 +427,10 @@ async function runScenarios(cdp) {
     return Math.round(document.getElementById('col-models').getBoundingClientRect().width);
   })()`;
   const leftEdge = await evaluate(`Math.round(document.getElementById('col-models').getBoundingClientRect().left)`);
-  check("拖动列边界到最左:宽度被钳制在最小 360px", (await evaluate(dragResizer(leftEdge + 20))) === 360);
+  check("拖动列边界到最左:宽度被钳制在最小 420px", (await evaluate(dragResizer(leftEdge + 20))) === 420);
   check(
-    "侧边栏宽度落盘 modelsPaneWidth=360",
-    await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 360`),
+    "侧边栏宽度落盘 modelsPaneWidth=420",
+    await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 420`),
   );
   const collapseInfo = await evaluate(`(() => {
     const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
@@ -452,18 +452,18 @@ async function runScenarios(cdp) {
     JSON.stringify(collapseInfo),
   );
 
-  // 再往右拖过头 → 钳制到最大 600px;再拖回 468 附近
-  check("拖动列边界到最右:宽度被钳制在最大 600px", (await evaluate(dragResizer(leftEdge + 2000))) === 600);
-  check("侧边栏宽度落盘 modelsPaneWidth=600", await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 600`));
+  // 再往右拖过头 → 钳制到最大 680px;再拖回默认 520
+  check("拖动列边界到最右:宽度被钳制在最大 680px", (await evaluate(dragResizer(leftEdge + 2000))) === 680);
+  check("侧边栏宽度落盘 modelsPaneWidth=680", await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 680`));
   // 键盘 ← 收窄 16px
   await evaluate(`(() => { const rz = document.getElementById('col-resizer'); rz.focus(); rz.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return true; })()`);
-  check("方向键 ← 收窄 16px(600 → 584)", await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 584`));
-  // 还原:拖回 468 + 归属方恢复一致
-  await evaluate(dragResizer(leftEdge + 468));
+  check("方向键 ← 收窄 16px(680 → 664)", await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 664`));
+  // 还原:拖回默认 540 + 归属方恢复一致
+  await evaluate(dragResizer(leftEdge + 540));
   await evaluate(`(() => { window.__MOCK__.modelOwners = {}; document.getElementById('btn-fetch').click(); return true; })()`);
   check(
-    "还原:宽度 468 且宽度落盘完成;供应商列始终显示(表格对齐)",
-    await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 468 && document.querySelectorAll('#models-list .model-row-owner').length === 15 && JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 468`),
+    "还原:宽度 540 且宽度落盘完成;供应商列始终显示(表格对齐)",
+    await waitFor(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 540 && document.querySelectorAll('#models-list .model-row-owner').length === 15 && JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 540`),
   );
   // 模型行:行高 ≥30px;元数据三列(上下文/输出、单价、供应商)定宽跨行对齐
   const tableInfo = await evaluate(`(() => {
@@ -505,7 +505,7 @@ async function runScenarios(cdp) {
   await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   check("ESC 关闭详情弹窗", await waitFor(`!document.querySelector('.agent-detail-modal')`));
 
-  // 布局(窗口 1280x920,同 tauri.conf.json):每行列网格对齐(图标/名字/状态/特殊/额外/操作),
+  // 布局(窗口 1440x920,同 tauri.conf.json 默认尺寸):每行列网格对齐(图标/名字/状态/特殊/额外/操作),
   // 缺失项留空白占位,不折行、不溢出卡片
   const layout = await evaluate(`(() => [...document.querySelectorAll('.tool')].map((t) => {
     const b = (sel) => { const el = t.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), r: Math.round(r.right), w: Math.round(r.width), y: Math.round(r.y), h: Math.round(r.height) }; };
@@ -552,6 +552,10 @@ async function runScenarios(cdp) {
       headInBody: head.parentElement.classList.contains('card-body'),
     };
   })()`);
+  check(
+    "模型列表:默认侧边栏宽度 540px",
+    await evaluate(`Math.round(document.getElementById('col-models').getBoundingClientRect().width) === 540`),
+  );
   check(
     "工具接入:表头 7 列与数据列严格对齐(Agent/接入状态/操作/角标/账号模式/代理),旧工具栏已移除",
     headInfo.sameGrid && headInfo.toolbarGone && headInfo.invInTitle && headInfo.refreshInTitle && headInfo.upgradeInTitle && headInfo.headInBody &&
@@ -642,6 +646,14 @@ async function runScenarios(cdp) {
     "工具行:品牌图标是内联 SVG + 右下角状态角标(已判定 installed/missing/desktop)",
     logoInfo.length >= 11 && logoInfo.every((r) => r.viewBox && r.badge && r.state.length > 0),
     JSON.stringify(logoInfo.slice(0, 3)),
+  );
+  check(
+    "工具接入:Agent 按名称顺序排序",
+    await evaluate(`[...document.querySelectorAll('.tool')].map((t) => t.querySelector('.tool-name')?.textContent).join('|') === 'Claude Code|CodeBuddy|Codex|DeepSeek Harness (dsh)|Grok|Hermes|Oh My Pi|OpenCode|Pi agent|Reasonix|WorkBuddy'`),
+  );
+  check(
+    "工具行:未安装的 Agent 图标置灰(grayscale)",
+    await waitFor(`(() => { const l = document.getElementById('agent-dot-claude'); return l?.classList.contains('missing') && getComputedStyle(l).filter.includes('grayscale'); })()`),
   );
   const badgeVisual = await evaluate(`(() => {
     const logo = document.getElementById('agent-dot-claude');
@@ -1600,6 +1612,46 @@ async function runScenarios(cdp) {
   check(
     "保存后关闭弹窗:主界面已初始化(卡片解锁、连接状态成功、模型列表非空)",
     await evaluate(`!document.querySelector('#mcp-card').classList.contains('locked') && document.getElementById('conn-status').classList.contains('status-ok') && document.getElementById('model-count').textContent !== '0 个模型' && document.getElementById('model-count').textContent !== ''`),
+  );
+
+  // ---- 「AI 应用门户」:飞书扫码取 API Key + 门户价格 ----
+  await evaluate(`document.getElementById('gw-chip').click()`);
+  await waitFor(`document.querySelectorAll('.profile-row').length === 5`);
+  check("连接管理:有「飞书扫码获取 Key」入口", await evaluate(`!!document.getElementById('btn-profile-portal')`));
+  await evaluate(`document.getElementById('btn-profile-portal').click()`);
+  check(
+    "门户登录弹窗:门户地址输入 + 开始登录按钮",
+    await waitFor(`!!document.getElementById('portal-url-input') && !!document.getElementById('btn-portal-start')`),
+  );
+  await evaluate(`(() => { const i = document.getElementById('portal-url-input'); i.value = 'https://portal.example'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await evaluate(`document.getElementById('btn-portal-start').click()`);
+  check(
+    "飞书扫码登录:拿到 API Key 填入当前连接并自动保存(portalUrl 落盘)",
+    await waitFor(`document.getElementById('input-key')?.value === 'user_portal_mock_key_0001' && (() => { const c = JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']); return c.portalUrl === 'https://portal.example' && c.apiKey === 'user_portal_mock_key_0001'; })()`),
+  );
+  check("门户登录弹窗:登录完成后自动关闭", await waitFor(`!document.getElementById('portal-url-input')`));
+  check(
+    "门户价格:模型列表单价改用门户 ¥ 价(deepseek-v4-flash ¥1/¥2)",
+    await waitFor(`document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-flash"] .mrow-price')?.textContent === '¥1/¥2' && !!document.querySelector('#models-list .mrow-portal')`),
+  );
+  // 再次点击:有门户会话时静默刷新 Key(不再开窗口,portal_login 不再被调用)
+  const loginCallsBefore = await evaluate(`window.__MOCK__.portalLoginCalls || 0`);
+  await evaluate(`(() => { window.__MOCK__.portalKeyResult = 'user_portal_session_key_0002'; return true; })()`);
+  await evaluate(`document.getElementById('btn-profile-portal').click()`);
+  await waitFor(`!!document.getElementById('portal-url-input')`);
+  await evaluate(`document.getElementById('btn-portal-start').click()`);
+  check(
+    "门户会话复用:静默刷新 Key,不重复扫码(portal_login 未再调用)",
+    await waitFor(`document.getElementById('input-key')?.value === 'user_portal_session_key_0002' && (window.__MOCK__.portalLoginCalls || 0) === ${loginCallsBefore}`),
+  );
+  await evaluate(`(() => { window.__MOCK__.portalKeyResult = null; return true; })()`);
+  await evaluate(`document.getElementById('btn-profile-close')?.click()`);
+  await waitFor(`document.getElementById('conn-panel').hidden`);
+
+  // ---- 门户价格:× 价占位与官方参考价并存(tooltip) ----
+  check(
+    "门户价格:未覆盖的模型仍显示 canonical $ 参考价",
+    await evaluate(`document.querySelector('#models-list .model-pick-row[data-model-id="deepseek-v4-pro"] .mrow-price')?.textContent === '$1.74/$3.48'`),
   );
 }
 
