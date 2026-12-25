@@ -90,17 +90,14 @@ fn anthropic_err(status: u16, error_type: &str, msg: String) -> Response {
 }
 
 /// 上游错误体尽量原样塞进 message(便于用户在 Claude Code 里看到网关原文)。
+/// 信封解析复用 proxy 的 upstream_error_text:error.message、FastAPI 的
+/// detail.message / detail 字符串(2026-12-25 加)、以及嵌套 JSON 串都认。
 fn error_from_upstream(status: StatusCode, body: &str) -> Response {
-    let detail = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
-        })
-        .unwrap_or_else(|| body.chars().take(800).collect());
+    let detail: String = {
+        let extracted = crate::proxy::upstream_error_text(body.as_bytes());
+        let src = if extracted.is_empty() { body } else { extracted.as_str() };
+        src.chars().take(800).collect()
+    };
     let kind = if status.as_u16() == 429 {
         "rate_limit_error"
     } else if status.is_client_error() {
@@ -380,7 +377,12 @@ pub fn anthropic_to_chat(body: &Value, model: &str) -> Value {
                                 Some("tool_use") => {
                                     let id = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
                                     let name = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                                    let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
+                                    // input 必须是 JSON 对象串;null/缺失给 "{}"(同 synapse v0.7.3
+                                    // 的口径:tool_call 的 arguments 永远不能缺键或为 null)。
+                                    let input = match b.get("input") {
+                                        None | Some(Value::Null) => json!({}),
+                                        Some(v) => v.clone(),
+                                    };
                                     calls.push(json!({
                                         "id": id,
                                         "type": "function",
@@ -1216,5 +1218,42 @@ mod tests {
         assert!(text.contains("Lo") || text.contains("lo"));
         assert!(text.contains("\"stop_reason\":\"end_turn\""));
         assert!(text.contains("event: message_stop"));
+    }
+
+    #[tokio::test]
+    async fn error_from_upstream_reads_fastapi_detail_object() {
+        // 网关/provider 的 422 信封是 FastAPI 形 {"detail":{message,type,code}};
+        // Claude Code 应看到干净 message,而不是原始 JSON 串(2026-12-25 同 synapse)。
+        let resp = error_from_upstream(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"detail":{"message":"missing field `arguments`","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+        );
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"]["type"], "invalid_request_error");
+        assert_eq!(v["error"]["message"], "missing field `arguments`");
+    }
+
+    #[test]
+    fn anthropic_tool_use_null_input_serializes_empty_object() {
+        // 回放历史里 tool_use 的 input 可能缺失/null —— arguments 必须是 JSON 对象串,
+        // 不能是 "null"(同 synapse v0.7.3 的空参口径)。
+        let body = json!({
+            "model": "x",
+            "max_tokens": 10,
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "tu_1", "name": "ping", "input": null},
+                    {"type": "tool_use", "id": "tu_2", "name": "ping"}
+                ]}
+            ]
+        });
+        let chat = anthropic_to_chat(&body, "m");
+        let msgs = chat["messages"].as_array().unwrap();
+        let calls = msgs[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls[0]["function"]["arguments"], "{}");
+        assert_eq!(calls[1]["function"]["arguments"], "{}");
     }
 }

@@ -96,7 +96,7 @@ const TRANSIENT_UPSTREAM_PREFIXES: [&str; 6] = [
     "Insufficient quota available for instant inference",
     "Unsupported value: 'none' is not supported with the '", // 后面接 <模型 id>' model
     "GPT-6: ",                                               // 后面接 <模型 id> + 固定后缀
-    "Provider returned ",                                    // 后面恰好接 3 位 4xx/5xx(流式 200 帧里的整句)
+    "Provider returned ",                                    // 后面恰好接 400 或 5xx(流式 200 帧里的整句;422 校验拒绝除外)
 ];
 /// `GPT-6: <id> …` 两种后缀(实测原文)。
 /// 注意:前缀里的 `GPT-6: <id>` 之后由 split_once(' ') 吃掉一个空格,
@@ -117,9 +117,9 @@ fn is_candidate_transient_status(status: StatusCode) -> bool {
     status == StatusCode::BAD_REQUEST || status == StatusCode::SERVICE_UNAVAILABLE
 }
 
-/// 取出网关自己的那句错误消息:各挂载信封不同(detail.message / error.message,
-/// Anthropic 挂载还会把内部错误再包一层 JSON 字符串),所以有界递归。
-fn upstream_error_text(body: &[u8]) -> String {
+/// 取出网关自己的那句错误消息:各挂载信封不同(detail.message / detail 字符串 /
+/// error.message,Anthropic 挂载还会把内部错误再包一层 JSON 字符串),所以有界递归。
+pub(crate) fn upstream_error_text(body: &[u8]) -> String {
     let mut text = String::from_utf8_lossy(body).trim().to_string();
     for _ in 0..3 {
         if !text.starts_with('{') {
@@ -129,6 +129,7 @@ fn upstream_error_text(body: &[u8]) -> String {
         let next = v
             .pointer("/detail/message")
             .or_else(|| v.pointer("/error/message"))
+            .or_else(|| v.pointer("/detail").filter(|d| d.is_string()))
             .or_else(|| v.pointer("/message"))
             .and_then(|m| m.as_str())
             .map(|m| m.trim().to_string());
@@ -138,6 +139,88 @@ fn upstream_error_text(body: &[u8]) -> String {
         }
     }
     text
+}
+
+/// 取出 (message, type, code)：OpenAI 的 {"error":{…}}、网关/FastAPI 的
+/// {"detail":{message,type,code}} 或 {"detail":"…"}、以及嵌套 JSON 字符串都认
+/// (同 synapse 的 upstreamErrorDetails,2026-12-25)。转换路径回给 Codex 的错误体要带
+/// 干净的 message,而不是 FastAPI 原始 JSON 串。
+fn upstream_error_details(body: &[u8], status: u16) -> (String, String, String) {
+    let text = String::from_utf8_lossy(body).trim().to_string();
+    let mut message = String::new();
+    let mut err_type = String::new();
+    let mut code = String::new();
+    let mut cur = text.clone();
+    for _ in 0..3 {
+        if !cur.starts_with('{') {
+            break;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&cur) else { break };
+        if let Some(e) = v.get("error").filter(|e| e.is_object()) {
+            if let Some(m) = e.get("message").and_then(|m| m.as_str()) {
+                message = m.trim().to_string();
+            }
+            if let Some(t) = e.get("type").and_then(|t| t.as_str()) {
+                err_type = t.to_string();
+            }
+            if let Some(c) = e.get("code") {
+                code = json_scalar_text(c);
+            }
+        }
+        if message.is_empty() {
+            if let Some(d) = v.get("detail") {
+                if let Some(s) = d.as_str() {
+                    message = s.trim().to_string();
+                } else if d.is_object() {
+                    if let Some(m) = d.get("message").and_then(|m| m.as_str()) {
+                        message = m.trim().to_string();
+                    }
+                    if err_type.is_empty() {
+                        if let Some(t) = d.get("type").and_then(|t| t.as_str()) {
+                            err_type = t.to_string();
+                        }
+                    }
+                    if code.is_empty() {
+                        if let Some(c) = d.get("code") {
+                            code = json_scalar_text(c);
+                        }
+                    }
+                }
+            }
+        }
+        if message.is_empty() {
+            if let Some(m) = v.get("message").and_then(|m| m.as_str()) {
+                message = m.trim().to_string();
+            }
+        }
+        if message.starts_with('{') && serde_json::from_str::<Value>(&message).is_ok() {
+            cur = message.clone(); // 嵌套 JSON 字符串(Anthropic 挂载)再解一层
+            message.clear();
+            continue;
+        }
+        break;
+    }
+    if message.is_empty() {
+        message = text;
+    }
+    if message.is_empty() {
+        message = format!("upstream returned HTTP {status}");
+    }
+    if err_type.is_empty() {
+        err_type = "upstream_error".to_string();
+    }
+    if code.is_empty() {
+        code = status.to_string();
+    }
+    (message, err_type, code)
+}
+
+fn json_scalar_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 /// 模型名槽位:只允许 id 常见字符且限长,防止把短语塞进模型名凑出模板。
@@ -176,11 +259,13 @@ fn is_transient_upstream_error(status: StatusCode, body: &[u8]) -> bool {
                 };
                 return valid_model_slot(id) && GPT6_SUFFIXES.iter().any(|s| tail.starts_with(s));
             }
-            // `Provider returned 400` —— 网关流式响应的错误帧文案,除状态码外
-            // 无其它内容;多一个字都不认(整句锚定)。
+            // `Provider returned 400` / `Provider returned 5xx` —— 网关流式响应的
+            // 错误帧文案,除状态码外无其它内容;多一个字都不认(整句锚定)。
+            // 422 是 provider 的请求体校验拒绝(如缺 `arguments` 字段,2026-12-25 实测),
+            // 同一请求体必然复现,不是渠道轮换 —— 不得据此把模型标成不可用(同 synapse v0.7.2)。
             "Provider returned " => {
-                let b = rest.as_bytes();
-                return b.len() == 3 && matches!(b[0], b'4' | b'5') && b.iter().all(u8::is_ascii_digit);
+                return rest == "400"
+                    || (rest.len() == 3 && rest.starts_with('5') && rest.bytes().all(|c| c.is_ascii_digit()));
             }
             // 其余为完整模板,不接任何客户端内容
             _ => return true,
@@ -208,6 +293,107 @@ fn is_transient_stream_error(frame: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// 首帧 SSE 里的 `{"error": …}` 对象(网关的带内拒绝),没有则 None。
+/// 只看第一帧:正文开始之后的错误由 transform_chat_sse 收成 response.failed。
+fn first_frame_error_object(frame: &[u8]) -> Option<Value> {
+    for line in frame.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(rest) = line.strip_prefix(b"data:") else { continue };
+        let data = String::from_utf8_lossy(rest);
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            return Some(err.clone());
+        }
+    }
+    None
+}
+
+/// 带内错误帧对应的 HTTP 状态(同 synapse 的 inBandRejectionStatus):
+/// 额度/限流先于权限词判断(网关把「月度额度用尽」标成 type:"forbidden"),
+/// provider 校验拒绝(422)归 400,其余 502。
+fn in_band_rejection_status(err: &Value) -> u16 {
+    let mut hay = String::new();
+    for k in ["type", "code", "message"] {
+        if let Some(s) = err.get(k).and_then(|v| v.as_str()) {
+            hay.push_str(&s.to_lowercase());
+            hay.push(' ');
+        }
+    }
+    if ["too many requests", "rate limit", "rate_limit", "quota"].iter().any(|p| hay.contains(p)) {
+        429
+    } else if ["forbidden", "permission", "unauthorized", "access denied"].iter().any(|p| hay.contains(p)) {
+        403
+    } else if is_provider_validation_frame(err) {
+        400
+    } else {
+        502
+    }
+}
+
+/// 网关对 provider 侧请求校验拒绝的流式包装:200 + 首帧
+/// {"message":"Provider returned 422","http_status":422}(2026-12-25 实测:缺
+/// `arguments` 字段)。帧里没有 provider 的原文,原文只随非流式响应返回。
+fn is_provider_validation_frame(err: &Value) -> bool {
+    err.get("http_status").and_then(|v| v.as_u64()) == Some(422)
+        || err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(|m| m.trim() == "Provider returned 422")
+            .unwrap_or(false)
+}
+
+/// 把带内错误对象喂给 is_transient_upstream_error,复用同一套锚定判据。
+fn is_transient_error_object(err: &Value) -> bool {
+    let body = json!({"error": err}).to_string();
+    is_transient_upstream_error(StatusCode::BAD_REQUEST, body.as_bytes())
+}
+
+/// 流式首帧「预嗅」的结果。
+enum FirstFramePeek {
+    /// 首帧就是带内错误帧(网关 200 + {"error":…}) —— 还没回任何字节给客户端。
+    Error(Value),
+    /// 正常首帧 / 等待超时 / 流提前结束:附上已读出的字节,原样接回流里。
+    Pass(Vec<u8>),
+}
+
+/// 在给客户端提交 200 SSE 之前先等首帧(最多 `wait`):网关的带内拒绝通常几十毫秒
+/// 到 ~1s 就到(实测权限拒绝 16-38ms、422 校验拒绝 ~1s),读到就立刻能答 HTTP 状态;
+/// 2 秒内没等到就按正常流交还给 transform_chat_sse,由它自己的首字节超时兜底,
+/// 不会把慢启动的推理模型卡在代理这里(同 synapse 的 peekFirstFrameTimeout)。
+async fn peek_first_sse_frame<S>(stream: &mut S, wait: std::time::Duration) -> FirstFramePeek
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut prefix: Vec<u8> = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return FirstFramePeek::Pass(prefix);
+        }
+        match tokio::time::timeout(remaining, stream.next()).await {
+            Err(_) | Ok(None) | Ok(Some(Err(_))) => return FirstFramePeek::Pass(prefix),
+            Ok(Some(Ok(chunk))) => {
+                prefix.extend_from_slice(&chunk);
+                if sse_frame_end(&prefix).is_some() {
+                    return match first_frame_error_object(&prefix) {
+                        Some(err) => FirstFramePeek::Error(err),
+                        None => FirstFramePeek::Pass(prefix),
+                    };
+                }
+                if prefix.len() > 64 * 1024 {
+                    // 错误帧只有几十字节;首帧超过 64 KiB 就不可能是它,别再等了。
+                    return FirstFramePeek::Pass(prefix);
+                }
+            }
+        }
+    }
 }
 
 /// 上游 200 + SSE:错误帧可能在响应头之后数秒才到(网关先等它自己上游超时,
@@ -264,6 +450,12 @@ where
 /// (HTTP 状态都不回),而 client 总超时是 600s —— 等于永远等不到。取 60s:成功样本首字节
 /// 3.5s,而 1M 上下文的 Codex 大 prompt 预填确实可能要几十秒,压到 20s 会误杀正常慢启动。
 const STREAM_FIRST_BYTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 流式首帧「预嗅」的等待上限(同 synapse 的 peekFirstFrameTimeout = 2s)。
+const PEEK_FIRST_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// provider 校验拒绝(流式 422 帧)时,用 stream:false 重放取回真实报错的等待上限。
+const PROVIDER_VALIDATION_RECOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 fn next_id(prefix: &str) -> String {
@@ -982,6 +1174,100 @@ fn response_format_to_chat(body: &Value) -> Option<Value> {
     }
 }
 
+/// tool_call 的 arguments 归一化:空串 / 空白 / null / 缺失一律给 "{}"。
+/// 网关的 provider 反序列化器要求 tool_call 必须带 `arguments` 键(缺键 → HTTP 422
+/// "missing field `arguments`",网关流式下包成 "Provider returned 422",2026-12-25 实测);
+/// 空串虽被网关接受,严格上游会按 JSON 解析参数 —— "{}" 才是标准空参(同 synapse v0.7.3)。
+fn normalize_tool_arguments(raw: Option<&Value>) -> String {
+    match raw {
+        None | Some(Value::Null) => "{}".to_string(),
+        Some(Value::String(s)) => {
+            if s.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                s.clone()
+            }
+        }
+        Some(v) => v.to_string(),
+    }
+}
+
+/// 把回答 assistant tool_calls 的 tool 消息挪回它正后面(同 synapse v0.7.1)。
+///
+/// Responses 的 input 按 call_id 配对 function_call / function_call_output;Codex 会在
+/// 一轮工具调用中间插进一条 user/developer 消息(回合中改 goal,2026-12-15 实测)。
+/// chat 协议要求 role=tool 的消息紧跟带 tool_calls 的 assistant 消息,否则上游 400
+/// "Messages with role 'tool' must be a response to a preceding message with 'tool_calls'"
+/// —— 客户端每轮重放同一份历史,这个线程从此永久失败。
+///
+/// 处理:把这组调用对应的 tool 消息全部挪到 assistant 之后,被打断的消息按原序排在其后。
+/// 调用凑不齐(中间夹了另一个 assistant tool 回合、或缺输出)的块原样不动 —— 重排也
+/// 修不好,丢消息更不行。
+fn normalize_tool_message_order(messages: &mut Vec<Value>) {
+    let mut i = 0usize;
+    while i < messages.len() {
+        let call_ids: Vec<String> = if messages[i].get("role").and_then(|v| v.as_str()) == Some("assistant") {
+            messages[i]
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .map(|calls| {
+                    calls
+                        .iter()
+                        .filter_map(|c| c.get("id").and_then(|v| v.as_str()))
+                        .filter(|id| !id.is_empty())
+                        .map(|id| id.to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if call_ids.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        let mut pending: Vec<String> = call_ids;
+        let mut tools: Vec<Value> = Vec::new();
+        let mut deferred: Vec<Value> = Vec::new();
+        let mut j = i + 1;
+        while j < messages.len() && !pending.is_empty() {
+            let role = messages[j].get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role == "tool" {
+                if let Some(id) = messages[j].get("tool_call_id").and_then(|v| v.as_str()) {
+                    if let Some(pos) = pending.iter().position(|p| p == id) {
+                        pending.remove(pos);
+                        tools.push(messages[j].clone());
+                        j += 1;
+                        continue;
+                    }
+                }
+            } else if role == "assistant"
+                && messages[j]
+                    .get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false)
+            {
+                break; // 另一个工具回合挡在中间
+            }
+            deferred.push(messages[j].clone());
+            j += 1;
+        }
+        if pending.is_empty() && !deferred.is_empty() {
+            let mut reordered: Vec<Value> = Vec::with_capacity(messages.len());
+            reordered.extend_from_slice(&messages[..=i]);
+            reordered.extend(tools.iter().cloned());
+            reordered.extend(deferred.iter().cloned());
+            reordered.extend_from_slice(&messages[j..]);
+            *messages = reordered;
+            i += 1 + tools.len(); // 下一轮看被打断的消息
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Responses 请求体 → Chat Completions 请求体。
 pub fn responses_to_chat(body: &Value) -> Value {
     let mut out = serde_json::Map::new();
@@ -1038,11 +1324,9 @@ pub fn responses_to_chat(body: &Value) -> Value {
                     _ => raw_name.to_string(),
                 };
                 // arguments 正常是 JSON 字符串(原样透传,不再序列化 —— 否则 chat 上游
-                // 收到 "\"{}\"" 双重编码);少数客户端发对象时序列化成字符串。
-                let arguments = item
-                    .get("arguments")
-                    .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
-                    .unwrap_or_else(|| "{}".into());
+                // 收到 "\"{}\"" 双重编码);少数客户端发对象时序列化成字符串。空/空白/
+                // null/缺失统一归一成 "{}"(见 normalize_tool_arguments)。
+                let arguments = normalize_tool_arguments(item.get("arguments"));
                 let tool_call = json!({
                     "id": call_id,
                     "type": "function",
@@ -1095,6 +1379,7 @@ pub fn responses_to_chat(body: &Value) -> Value {
         }
     }
 
+    normalize_tool_message_order(&mut messages);
     out.insert("messages".into(), json!(messages));
 
     // 工具:顶层 tools(标准映射)
@@ -1844,22 +2129,30 @@ async fn handle_models(
     }
 }
 
-async fn post_upstream(
+fn build_upstream_request(
     st: &ProxyState,
     headers: &HeaderMap,
     target: &str,
     body: &Value,
-) -> Result<reqwest::Response, reqwest::Error> {
+    accept: &'static str,
+) -> reqwest::RequestBuilder {
     let mut req = st.client.post(target).body(body.to_string());
     if let Some(auth) = headers.get(header::AUTHORIZATION) {
         if let Ok(v) = auth.to_str() {
             req = req.header(header::AUTHORIZATION, v);
         }
     }
-    req = req
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "text/event-stream");
-    req.send().await
+    req.header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, accept)
+}
+
+async fn post_upstream(
+    st: &ProxyState,
+    headers: &HeaderMap,
+    target: &str,
+    body: &Value,
+) -> Result<reqwest::Response, reqwest::Error> {
+    build_upstream_request(st, headers, target, body, "text/event-stream").send().await
 }
 
 /// 上游返回非 2xx 时的收尾:读错误体 → 渠道轮换重试 → 剥 effort 参数重试。
@@ -1962,14 +2255,158 @@ async fn settle_upstream_errors(
         }
     }
 
+    let raw_body = error_body.unwrap_or_default();
+    if convert {
+        // 转换路径:把上游错误体重塑成 Responses 形状(同 synapse forwardUpstreamError)——
+        // FastAPI 的 {"detail":{"message":…}} / {"detail":"…"} / OpenAI {"error":…} 都抽成
+        // 干净的 message,状态码保留;客户端不用面对原始 JSON 串。
+        let (message, err_type, code) = upstream_error_details(&raw_body, status.as_u16());
+        let shaped = json!({"error": {"code": code, "message": message, "type": err_type}});
+        return Err(Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(shaped.to_string()))
+            .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()));
+    }
     Err(Response::builder()
         .status(status)
         .header(
             header::CONTENT_TYPE,
             if content_type.is_empty() { "application/json".to_string() } else { content_type },
         )
-        .body(Body::from(error_body.unwrap_or_else(Bytes::new)))
+        .body(Body::from(raw_body))
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()))
+}
+
+/// provider 校验拒绝(流式 422)用非流式重放得到的结果。
+enum ValidationRecovery {
+    /// 重放同样被拒:拿回 provider 的原文(如 "missing field `arguments`")。
+    Detail(String),
+    /// 重放竟然成功(例如此前只是流式路径的瞬时问题):直接把这份 completion 返回客户端。
+    Completion(Value),
+}
+
+/// 用 stream:false 重放一次转换后的 chat 请求。网关只在非流式响应里附上 provider 的
+/// 真实报错;流式帧只有一句 "Provider returned 422"(同 synapse v0.7.3)。失败/超时都
+/// 返回 None,调用方保留原帧文案。
+async fn recover_provider_validation(
+    st: &ProxyState,
+    headers: &HeaderMap,
+    target: &str,
+    out_body: &Value,
+) -> Option<ValidationRecovery> {
+    let mut probe = out_body.clone();
+    {
+        let obj = probe.as_object_mut()?;
+        obj.insert("stream".into(), json!(false));
+        obj.remove("stream_options");
+    }
+    let req = build_upstream_request(st, headers, target, &probe, "application/json");
+    let resp = match tokio::time::timeout(PROVIDER_VALIDATION_RECOVERY_TIMEOUT, req.send()).await {
+        Ok(Ok(r)) => r,
+        _ => return None,
+    };
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let body = resp.bytes().await.ok()?;
+        let (detail, _, _) = upstream_error_details(&body, status);
+        let detail = detail.trim().to_string();
+        if !detail.is_empty()
+            && detail != "Provider returned 422"
+            && detail != format!("upstream returned HTTP {status}")
+        {
+            return Some(ValidationRecovery::Detail(detail));
+        }
+        return None;
+    }
+    let content_type = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if content_type.contains("text/event-stream") {
+        return None; // 上游无视 stream:false 又回了流:没有能直接用的 JSON
+    }
+    let body = resp.bytes().await.ok()?;
+    let chat: Value = serde_json::from_slice(&body).ok()?;
+    if chat
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .map(|c| c.is_empty())
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    Some(ValidationRecovery::Completion(chat))
+}
+
+/// 流式首帧就是带内拒绝时的出口:映射状态码、回放详细信息、必要时记账。
+async fn handle_in_band_rejection(
+    st: &ProxyState,
+    headers: &HeaderMap,
+    target: &str,
+    out_body: &Value,
+    model: &str,
+    health_model: &str,
+    err: Value,
+) -> Response {
+    let status = in_band_rejection_status(&err);
+    let mut message = err
+        .get("message")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("upstream rejected the request (HTTP {status})"));
+
+    // 渠道轮换帧照旧记一次失败;provider 校验拒绝(422)/权限/额度不是渠道问题,不动标记
+    // (422 在 is_transient_upstream_error 里已经排除 —— 同 synapse v0.7.2)。
+    if !health_model.is_empty() && is_transient_error_object(&err) {
+        let mut health = st.health.lock().expect("health lock");
+        if health.note_failure(health_model) {
+            eprintln!("[proxy] model marked unavailable after repeated channel-rotation failures (streamed frame): model={health_model}");
+        }
+    }
+
+    // 网关流式 422 只有 "Provider returned 422":真实原因只随非流式响应返回。重放一次拿
+    // provider 原文回给客户端;若重放反而成功,就把该 completion 合成为流式响应返回。
+    if is_provider_validation_frame(&err) {
+        match recover_provider_validation(st, headers, target, out_body).await {
+            Some(ValidationRecovery::Detail(detail)) => message = detail,
+            Some(ValidationRecovery::Completion(chat)) => {
+                eprintln!("[proxy] provider validation frame recovered via non-streaming replay: model={model}");
+                let sse = synthesize_chat_sse(&chat);
+                let s = futures_util::stream::iter(vec![Ok::<Bytes, reqwest::Error>(Bytes::from(sse))]);
+                let out = transform_chat_sse(s, model.to_string());
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .header("cache-control", "no-cache")
+                    .body(Body::from_stream(out.map(Ok::<Bytes, Box<dyn std::error::Error + Send + Sync>>)))
+                    .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+            }
+            None => {}
+        }
+    }
+
+    eprintln!("[proxy] upstream rejected request in-band before any output: status={status} model={model} message={message}");
+    responses_error(status, &message)
+}
+
+/// Responses 形状的代理错误体(同 synapse 的 writeProxyError):status 决定 error.type。
+fn responses_error(status: u16, message: &str) -> Response {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let err_type = match status {
+        429 => "rate_limit_error",
+        400..=499 => "invalid_request_error",
+        502 | 504 => "upstream_error",
+        _ => "server_error",
+    };
+    (
+        code,
+        Json(json!({"error": {"code": status.to_string(), "message": message, "type": err_type}})),
+    )
+        .into_response()
 }
 
 /// 端点拒收 effort 档位时的重试体:剥掉外发请求里的 effort 参数。
@@ -2129,9 +2566,24 @@ async fn handle_responses(
     // 转换路径:chat SSE → responses SSE
     if convert {
         if stream_req && content_type.contains("text/event-stream") {
-            let s = upstream
+            let raw = upstream
                 .bytes_stream()
                 .map(|b| b.map_err(|e| reqwest::Error::without_url(e)));
+            let mut raw = Box::pin(raw);
+            // 先看首帧:网关的带内拒绝(200 + {"error":…})在回任何字节之前就到达,
+            // 这时可以改答 HTTP 状态码 + 干净的错误体(同 synapse 的首帧预嗅)。
+            let prefix = match peek_first_sse_frame(&mut raw, PEEK_FIRST_FRAME_TIMEOUT).await {
+                FirstFramePeek::Error(err) => {
+                    return handle_in_band_rejection(&st, &headers, &target, &out_body, &model, &health_model, err).await;
+                }
+                FirstFramePeek::Pass(prefix) => prefix,
+            };
+            let initial: Vec<Result<Bytes, reqwest::Error>> = if prefix.is_empty() {
+                Vec::new()
+            } else {
+                vec![Ok(Bytes::from(prefix))]
+            };
+            let s = futures_util::stream::iter(initial).chain(raw);
             let s = watch_stream_verdict(s, st.health.clone(), health_model.clone());
             let out = transform_chat_sse(s, model);
             return Response::builder()
@@ -3858,5 +4310,323 @@ mod tests {
         let completed = evs.iter().find(|e| e["type"] == "response.completed").unwrap();
         assert_eq!(completed["response"]["output"][0]["type"], "message");
         assert_eq!(completed["response"]["output"][1]["type"], "function_call");
+    }
+
+    #[test]
+    fn empty_text_parts_keep_their_text_field() {
+        // 2026-12-22 实测:空 input_text part 若序列化成 {"type":"text"}(丢 text 字段),
+        // 网关 provider 会 HTTP 422 "missing field `text`"。Codex 会把 hook 的空
+        // additionalContext 变成只有 input_text "" 的 developer 消息(2026-12-25 复核)。
+        let body = json!({
+            "model": "deepseek-v4.1-flash",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+                {"type": "message", "role": "developer", "content": [
+                    {"type": "input_text", "text": ""},
+                    {"type": "input_text", "text": "note"}
+                ]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": ""}]}
+            ]
+        });
+        let chat = responses_to_chat(&body);
+        let msgs = chat["messages"].as_array().unwrap();
+        assert_eq!(msgs[1]["role"], "system");
+        let parts = msgs[1]["content"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type": "text", "text": ""}), "空 text part 不得丢 text 字段");
+        assert_eq!(parts[1], json!({"type": "text", "text": "note"}));
+        // 单 part 的空消息折叠成空字符串;上游实测接受(2026-12-25 直连网关 chat 200)。
+        assert_eq!(msgs[2], json!({"role": "system", "content": ""}));
+    }
+
+    #[test]
+    fn interleaved_message_between_tool_calls_and_outputs_is_reordered() {
+        // Codex 在回合中改 goal 时会把 user/developer 消息塞进 function_call 与
+        // function_call_output 之间(2026-12-15 实测)。chat 要求 tool 消息紧跟
+        // assistant tool_calls,否则上游 400;客户端每轮重放同一历史 → 线程永久失败。
+        let body = json!({
+            "model": "deepseek-v4.1-flash",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run two commands"}]},
+                {"type": "function_call", "call_id": "call_1", "name": "exec_command", "arguments": "{\"cmd\":\"a\"}"},
+                {"type": "function_call", "call_id": "call_2", "name": "exec_command", "arguments": "{\"cmd\":\"b\"}"},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "goal edited"}]},
+                {"type": "function_call_output", "call_id": "call_1", "output": "out-a"},
+                {"type": "function_call_output", "call_id": "call_2", "output": "out-b"},
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "goal context"}]},
+                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<command_sessions>running 1</command_sessions>"}]}
+            ]
+        });
+        let chat = responses_to_chat(&body);
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "tool", "tool", "user", "user", "system"]);
+        let calls = msgs[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["id"], "call_1");
+        assert_eq!(calls[1]["id"], "call_2");
+        assert_eq!(msgs[2]["tool_call_id"], "call_1");
+        assert_eq!(msgs[2]["content"], "out-a");
+        assert_eq!(msgs[3]["tool_call_id"], "call_2");
+        assert_eq!(msgs[3]["content"], "out-b");
+        assert_eq!(msgs[4]["content"], "goal edited");
+        assert_eq!(msgs[5]["content"], "goal context");
+        assert_eq!(msgs[6]["content"], "<command_sessions>running 1</command_sessions>");
+    }
+
+    #[test]
+    fn interleaved_incomplete_tool_block_left_untouched() {
+        // 调用凑不齐(缺输出)的块重排也修不好:不得动顺序,更不得丢消息。
+        let body = json!({
+            "model": "m",
+            "input": [
+                {"type": "message", "role": "user", "content": "run"},
+                {"type": "function_call", "call_id": "call_1", "name": "exec_command", "arguments": "{\"cmd\":\"a\"}"},
+                {"type": "message", "role": "user", "content": "mid"}
+            ]
+        });
+        let chat = responses_to_chat(&body);
+        let msgs = chat["messages"].as_array().unwrap();
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["user", "assistant", "user"]);
+    }
+
+    #[test]
+    fn empty_or_missing_function_call_arguments_become_empty_object() {
+        // 回放的 function_call 可能带 arguments: ""(Codex 对没拿到参数的工具调用如此落盘,
+        // 2026-12-25 实测)、null、空白或干脆没有该键;chat 线上一律给 "{}"。
+        let body = json!({
+            "model": "deepseek-v4.1-flash",
+            "input": [
+                {"type": "message", "role": "user", "content": "hi"},
+                {"type": "function_call", "call_id": "c_empty", "name": "heartbeat", "arguments": ""},
+                {"type": "function_call", "call_id": "c_missing", "name": "heartbeat"},
+                {"type": "function_call", "call_id": "c_blank", "name": "heartbeat", "arguments": "   "},
+                {"type": "function_call", "call_id": "c_null", "name": "heartbeat", "arguments": null},
+                {"type": "function_call", "call_id": "c_ok", "name": "get_weather", "arguments": "{\"city\":\"SF\"}"},
+                {"type": "function_call_output", "call_id": "c_empty", "output": "unsupported call: heartbeat"},
+                {"type": "function_call_output", "call_id": "c_missing", "output": "unsupported call: heartbeat"},
+                {"type": "function_call_output", "call_id": "c_blank", "output": "unsupported call: heartbeat"},
+                {"type": "function_call_output", "call_id": "c_null", "output": "unsupported call: heartbeat"},
+                {"type": "function_call_output", "call_id": "c_ok", "output": "{}"}
+            ]
+        });
+        let chat = responses_to_chat(&body);
+        let msgs = chat["messages"].as_array().unwrap();
+        let calls = msgs[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 5);
+        for i in 0..4 {
+            assert_eq!(calls[i]["function"]["arguments"], "{}", "call {i} 应归一为 {{}}");
+        }
+        assert_eq!(calls[4]["function"]["arguments"], "{\"city\":\"SF\"}");
+    }
+
+    #[test]
+    fn provider_returned_422_is_not_channel_rotation() {
+        // 422 是 provider 的请求体校验拒绝(如缺 `arguments` 字段,2026-12-25 实测):
+        // 同一请求体必然复现,不是渠道轮换,不得把模型标成不可用(同 synapse v0.7.2)。
+        let frame = b"data: {\"error\": {\"message\": \"Provider returned 422\", \"type\": \"api_error\", \"http_status\": 422}}\n\n";
+        assert!(!is_transient_stream_error(frame));
+        let body = r#"{"error": {"message": "Provider returned 422", "type": "api_error", "http_status": 422}}"#;
+        assert!(!is_transient_upstream_error(StatusCode::BAD_REQUEST, body.as_bytes()));
+        // 400 与 5xx 仍是渠道轮换形状(整句锚定不变)。
+        assert!(is_transient_stream_error(b"data: {\"error\":{\"message\":\"Provider returned 400\"}}\n\n"));
+        assert!(is_transient_stream_error(b"data: {\"error\":{\"message\":\"Provider returned 503\"}}\n\n"));
+    }
+
+    #[test]
+    fn in_band_rejection_status_maps_like_synapse() {
+        let cases = [
+            (json!({"type": "api_error", "message": "Provider returned 422", "http_status": 422}), 400u16),
+            (json!({"type": "forbidden", "message": "Monthly quota exceeded"}), 429),
+            (json!({"type": "api_error", "message": "Too many requests in recent 10 seconds"}), 429),
+            (json!({"type": "forbidden", "message": "Model access denied"}), 403),
+            (json!({"type": "api_error", "message": "Provider returned 500"}), 502),
+            (json!({"type": "api_error", "message": "channel went away"}), 502),
+        ];
+        for (err, want) in cases {
+            assert_eq!(in_band_rejection_status(&err), want, "{err}");
+        }
+        assert!(is_provider_validation_frame(&json!({"message": "Provider returned 422"})));
+        assert!(is_provider_validation_frame(&json!({"message": "x", "http_status": 422})));
+        assert!(!is_provider_validation_frame(&json!({"message": "Provider returned 400"})));
+        // 422 与额度/权限帧都不是渠道轮换帧(不得触发失败记账)。
+        assert!(!is_transient_error_object(&json!({"message": "Provider returned 422", "http_status": 422})));
+        assert!(!is_transient_error_object(&json!({"type": "forbidden", "message": "Model access denied"})));
+        assert!(is_transient_error_object(&json!({"message": "Provider returned 400", "http_status": 400})));
+    }
+
+    #[tokio::test]
+    async fn stream_in_band_provider_validation_relays_detail() {
+        // 流式首帧是 "Provider returned 422"、非流式才带 provider 原文(FastAPI detail 形):
+        // 代理应以 400 回给 Codex,并附上 provider 的真实 message(同 synapse v0.7.3)。
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let upstream = Router::new().route(
+            "/api/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        return Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "text/event-stream")
+                            .body(Body::from(
+                                "data: {\"error\":{\"message\":\"Provider returned 422\",\"type\":\"api_error\",\"http_status\":422}}\n\n",
+                            ))
+                            .unwrap();
+                    }
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({"detail": {
+                            "message": "Failed to deserialize the JSON body into the target type: messages[2]: missing field `arguments`",
+                            "type": "invalid_request_error",
+                            "code": "invalid_request_error"
+                        }})),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let proxy = spawn_proxy(spawn_upstream(upstream).await).await;
+        let resp = reqwest::Client::new()
+            .post(format!("{proxy}/responses"))
+            .json(&json!({"model": "deepseek-v4.1-flash", "input": "hi", "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "provider 校验拒绝应按 400 回给客户端");
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("missing field `arguments`"), "provider 原文必须透传: {text}");
+        assert!(text.contains("invalid_request_error"), "type 应取 FastAPI detail.type: {text}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "一次流式 + 一次非流式重放");
+    }
+
+    #[tokio::test]
+    async fn stream_in_band_provider_validation_replay_success_serves_completion() {
+        // 流式路径给了 422 帧,但同一请求体走非流式反而成功:直接把重放的 completion
+        // 合成为流式响应返回,而不是让一个本来能成的回合失败(同 synapse v0.7.3)。
+        let upstream = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from(
+                            "data: {\"error\":{\"message\":\"Provider returned 422\",\"type\":\"api_error\",\"http_status\":422}}\n\n",
+                        ))
+                        .unwrap();
+                }
+                (StatusCode::OK, Json(chat_ok_body())).into_response()
+            }),
+        );
+        let proxy = spawn_proxy(spawn_upstream(upstream).await).await;
+        let resp = reqwest::Client::new()
+            .post(format!("{proxy}/responses"))
+            .json(&json!({"model": "deepseek-v4.1-flash", "input": "hi", "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "重放成功时应直接给流式 completion");
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("event: response.completed"), "应有终局事件: {text}");
+        assert!(text.contains("\"delta\":\"ok\""), "应带回重放的正文: {text}");
+    }
+
+    #[tokio::test]
+    async fn stream_in_band_forbidden_is_relayed_as_http_status() {
+        // 网关权限拒绝:200 + 首帧 {"error":{"type":"forbidden",...}} → HTTP 403
+        // (同 synapse inBandRejectionStatus),不再只是流里一个 failed 事件。
+        let upstream = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(
+                        "data: {\"error\":{\"message\":\"Model access denied\",\"type\":\"forbidden\"}}\n\n",
+                    ))
+                    .unwrap()
+            }),
+        );
+        let proxy = spawn_proxy(spawn_upstream(upstream).await).await;
+        let resp = reqwest::Client::new()
+            .post(format!("{proxy}/responses"))
+            .json(&json!({"model": "deepseek-v4.1-flash", "input": "hi", "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let text = resp.text().await.unwrap();
+        let v: Value = serde_json::from_str(&text).expect("403 应是 JSON 错误体");
+        assert_eq!(v["error"]["message"], "Model access denied");
+        assert_eq!(v["error"]["code"], "403");
+        assert_eq!(v["error"]["type"], "invalid_request_error");
+    }
+
+    #[tokio::test]
+    async fn stream_normal_first_frame_is_passed_through_after_peek() {
+        // 预嗅读走的首帧必须原样接回流里:正常流照常产出 delta 与 response.completed。
+        let upstream = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|| async {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(
+                        "data: {\"id\":\"chatcmpl-x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n\
+                         data: {\"id\":\"chatcmpl-x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\n\
+                         data: [DONE]\n\n",
+                    ))
+                    .unwrap()
+            }),
+        );
+        let proxy = spawn_proxy(spawn_upstream(upstream).await).await;
+        let resp = reqwest::Client::new()
+            .post(format!("{proxy}/responses"))
+            .json(&json!({"model": "deepseek-v4.1-flash", "input": "hi", "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("response.created"), "{text}");
+        assert!(text.contains("\"delta\":\"Hel\""), "首帧正文丢失: {text}");
+        assert!(text.contains("\"delta\":\"lo\""), "{text}");
+        assert!(text.contains("event: response.completed"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn nonstream_convert_error_is_reshaped_with_clean_message() {
+        // 转换路径的非流式错误:FastAPI {"detail":{message,type,code}} 抽成 Responses 形状的
+        // 干净错误体(同 synapse forwardUpstreamError),状态码保留。
+        let upstream = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({"detail": {
+                        "message": "Failed to deserialize the JSON body into the target type: messages[2]: missing field `arguments`",
+                        "type": "invalid_request_error",
+                        "code": "invalid_request_error"
+                    }})),
+                )
+                    .into_response()
+            }),
+        );
+        let proxy = spawn_proxy(spawn_upstream(upstream).await).await;
+        let resp = reqwest::Client::new()
+            .post(format!("{proxy}/responses"))
+            .json(&json!({"model": "deepseek-v4.1-flash", "input": "hi"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let text = resp.text().await.unwrap();
+        assert!(text.contains("missing field `arguments`"), "{text}");
+        assert!(text.contains("\"type\":\"invalid_request_error\""), "{text}");
+        assert!(!text.contains("\"detail\""), "不应把 FastAPI 原始信封原样塞给客户端: {text}");
     }
 }
