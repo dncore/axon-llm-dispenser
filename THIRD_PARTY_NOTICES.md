@@ -8,6 +8,8 @@ Axon 内嵌的 Agent 品牌图标（`src/agent-icons.ts`）用于标识对应的
   来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)（部分为各 Agent 官方应用图标），MIT License。
 - **Reasonix Studio 应用图标**
   来自 [esengine/DeepSeek-Reasonix](https://github.com/esengine/DeepSeek-Reasonix) `desktop/electron/assets/icon.svg`，MIT License，Copyright (c) 2026 Reasonix Contributors。
+- **Hermes Agent 图标（女孩头像）**
+  来自 Hermes Agent 官方应用内置资源（`assets/nous-girl-black.svg`，Nous Research），按 64px PNG 内嵌；仅用于标识 Hermes Agent，图形版权归 Nous Research 所有。
 
 ## Lobe Icons — MIT License
 

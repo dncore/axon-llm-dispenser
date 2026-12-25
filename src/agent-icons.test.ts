@@ -8,7 +8,8 @@ describe("agent-icons", () => {
       const logo = AGENT_LOGOS[tool];
       expect(logo, tool).toBeTruthy();
       expect(logo.viewBox, tool).toBeTruthy();
-      expect(logo.svg, tool).toContain("<path");
+      // 矢量图标用 <path>;Hermes 官方女孩头像内嵌 64px PNG(<image>)
+      expect(logo.svg, tool).toMatch(/<(path|image)[\s>]/);
       return logo.svg;
     });
     expect(new Set(svgs).size).toBe(INVENTORY_TOOLS.length);

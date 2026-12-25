@@ -381,6 +381,24 @@ async function runScenarios(cdp) {
     logo.classList.remove('update-available');
     return { before, after };
   })()`);
+  const fitInfo = await evaluate(`(() => {
+    const cb = document.querySelector('#tool-claude').closest('.card-body').getBoundingClientRect();
+    const bad = [];
+    let minLeftGap = Infinity, rowH = 0;
+    for (const t of document.querySelectorAll('.tool')) {
+      const logo = t.querySelector('.agent-logo').getBoundingClientRect();
+      const row = t.getBoundingClientRect();
+      minLeftGap = Math.min(minLeftGap, logo.left - cb.left);
+      rowH = Math.round(row.height);
+      if (logo.left < cb.left || logo.right > cb.right || logo.top < t.top || logo.bottom > t.bottom) bad.push(t.id);
+    }
+    return { bad, minLeftGap: Math.round(minLeftGap * 10) / 10, rowH, logoSize: Math.round(document.querySelector('.agent-logo').getBoundingClientRect().width) };
+  })()`);
+  check(
+    "工具行:24px 品牌图标完整落在卡片内容区内(不被 overflow 裁切),行高 ≥36px",
+    fitInfo.bad.length === 0 && fitInfo.minLeftGap >= 0 && fitInfo.logoSize === 24 && fitInfo.rowH >= 36,
+    JSON.stringify(fitInfo),
+  );
   check(
     "工具行:可升级时右下角变成橙色 ↑ 角标",
     badgeVisual.after.display === 'flex' && badgeVisual.after.arrow === 'block' && badgeVisual.after.bg !== badgeVisual.before.bg,

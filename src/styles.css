@@ -669,7 +669,7 @@ button:focus:not(:focus-visible) { outline: none; }
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 2px 8px;
+  padding: 4px 8px; /* 行高 ~36px:给 24px 品牌图标留出上下呼吸空间 */
   margin: 0 -8px;
   border-radius: var(--radius-control);
   cursor: pointer; /* 点击行 → 左侧模型列表聚焦该 Agent */
@@ -728,17 +728,20 @@ button:focus:not(:focus-visible) { outline: none; }
 .tool-menu .btn-menu-danger:hover { background: var(--danger-soft); }
 
 /* 工具接入:每行先显示 Agent 品牌图标,右下角小角标表示 CLI 安装/升级状态
-   (绿点=已检测到 CLI / 灰点=未检测到 / 橙色↑=有更新 / 蓝脉冲=检测中);点击图标重检或安装。 */
+   (绿点=已检测到 CLI / 灰色空心=未检测到 / 橙色↑=有更新 / 蓝脉冲=检测中);点击图标重检或安装。
+   图标 24px 置于 30px 命中区内:角标挂在命中区角落(比品牌图标外扩 3px),不压住图标本身。 */
 .tool-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-/* 安装图标外层:24×24 命中区,负外边距保持图标视觉位置不变 */
+/* 安装图标外层:30×30 命中区,负外边距保持图标视觉位置不变 */
 .agent-install {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: -5px -1px -5px -5px; /* 右侧留 1px:22px 品牌图标与 Agent 名保持 ~7px 视觉间距 */
+  width: 30px;
+  height: 30px;
+  /* 左边不加负外边距:命中区/悬停底色完整落在卡片内容列内(负外边距会被 .card-body overflow-x 裁掉);
+     右 -3px:24px 图标与 Agent 名的视觉间距 ~8px */
+  margin: -7px -3px -7px 0;
   padding: 0;
   border: none;
   background: none;
@@ -752,8 +755,8 @@ button:focus:not(:focus-visible) { outline: none; }
 .agent-install:disabled:hover { background: none; }
 .agent-logo {
   display: inline-flex;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   color: var(--text-2); /* currentColor 型品牌图标(pi / omp / opencode / grok / hermes) */
   flex-shrink: 0;
   pointer-events: none;
@@ -761,25 +764,31 @@ button:focus:not(:focus-visible) { outline: none; }
 .agent-logo > svg { width: 100%; height: 100%; display: block; }
 .agent-logo.checking { opacity: .35; animation: agent-pulse 1.2s ease-in-out infinite; }
 .agent-logo.updating { animation: agent-pulse 1s ease-in-out infinite; } /* 升级/安装中 */
+/* 状态角标:挂在 30px 命中区右下角(品牌图标右缘/下缘之外),只轻触图标圆角空隙 */
 .agent-badge {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
+  right: -2px;
+  bottom: -2px;
   display: none;
   align-items: center;
   justify-content: center;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--card);
+  box-shadow: 0 0 0 1.5px var(--card);
 }
-.agent-badge > svg { display: none; width: 7px; height: 7px; stroke-width: 3.2; }
+.agent-badge > svg { display: none; width: 8px; height: 8px; stroke-width: 3.2; }
 .agent-logo.installed + .agent-badge { display: flex; background: var(--ok); }
-.agent-logo.missing + .agent-badge { display: flex; background: var(--card); border: 1.5px solid var(--meta-text); opacity: .6; }
+.agent-logo.missing + .agent-badge {
+  display: flex;
+  background: var(--card);
+  border: 1.5px solid var(--meta-text);
+  opacity: .55;
+}
 .agent-logo.update-available + .agent-badge {
   display: flex;
-  width: 11px;
-  height: 11px;
+  width: 12px;
+  height: 12px;
   background: var(--warn-strong);
   color: var(--accent-on);
 }
