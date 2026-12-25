@@ -1571,9 +1571,9 @@ function toolCard(id: string, name: string, actions: string[], extra?: El | null
   const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
       h("div", { class: "tool-left" }, [
-        // 安装状态:Agent 专属图标(桌面应用无 CLI,置灰且不参与检测)
+        // 安装状态:Agent 品牌图标 + 右下角角标(桌面应用无 CLI 检测,不显示角标)
         installIcon(id, name),
-        // 配置一致性不再占一列:选中该 Agent 时,状态详情显示在左侧模型卡片顶部
+        // 配置一致性不再占一列:靠名字后的行内状态小标签表示(详情在「⋯ → 详情」弹窗)
         h("span", { class: "tool-name" }, [name]),
         // 行内状态小标签:已接入 / 待更新 / 未接入(检测结果由 detectAgentConfigOne 写入)
         h("span", { class: "tool-status checking", id: `tool-status-${id}` }, ["检测中"]),
