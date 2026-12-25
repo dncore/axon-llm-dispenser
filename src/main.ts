@@ -242,18 +242,27 @@ function build(): void {
   const toolsCard = h("section", { class: "card card-lockable" }, [
     h("h2", { class: "tools-title", "aria-label": "工具接入" }, [
       "工具接入",
-      h("div", { class: "tools-title-right" }, [helpTipIcon()]),
-    ]),
-    // 全局操作独立成一条工具栏:不再与标题同排,避免看起来像列表的表头
-    h("div", { class: "tools-toolbar" }, [
-      h("span", { class: "tools-toolbar-hint" }, ["全部 Agent"]),
-      h("div", { class: "tools-toolbar-actions" }, [
+      // 全局操作收进标题行右侧(与左侧模型卡片的「重新拉取」同款位置),不再占表头那一行
+      h("div", { class: "tools-title-right" }, [
         h("button", { id: "btn-agent-inventory", class: "btn btn-tool", type: "button", title: "查看各 Agent 的接入详情、当前 provider 与同凭据重复项" }, ["接入详情"]),
         h("button", { id: "btn-refresh-all-models", class: "btn btn-tool", type: "button", title: "同步全部模型列表(仅更新各 Agent 的模型条目,不改 base_url / 密钥 / 默认模型)" }, ["同步模型"]),
         h("button", { id: "btn-upgrade-all", class: "btn btn-upgrade-all", type: "button", title: "升级全部(有新版本的 Agent)" }, ["升级"]),
+        helpTipIcon(),
       ]),
     ]),
     h("div", { class: "card-body" }, [
+      // 表头:与工具行同一套 7 列网格(.tool-main),列名即各列含义;
+      // 放在滚动容器内 sticky 吸顶 → 列宽与数据行严格一致(滚动条占位不影响对齐)
+      h("div", { class: "tools-head", role: "row", "aria-label": "列标题" }, [
+        h("span", { class: "th" }, [""]),
+        h("span", { class: "th" }, ["Agent"]),
+        h("span", { class: "th th-right" }, ["接入状态"]),
+        h("span", { class: "th th-right" }, ["角标"]),
+        h("span", { class: "th th-right" }, ["账号模式"]),
+        h("span", { class: "th th-right" }, ["代理"]),
+        h("span", { class: "th th-right" }, ["操作"]),
+      ]),
+
       toolCard("claude", "Claude Code", ["config", "detail", "restore"], { proxy: claudeProxySwitch() }),
       toolCard(
         "codex",

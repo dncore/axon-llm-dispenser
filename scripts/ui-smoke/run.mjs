@@ -532,6 +532,52 @@ async function runScenarios(cdp) {
       layout.every((r) => r.status.r <= r.special.x && r.special.r <= r.account.x && r.account.r <= r.proxy.x && r.proxy.r <= r.act.x),
     `${layout.length} 行: name.x=${[...new Set(layout.map((r) => r.name.x))]} status.r=${[...new Set(layout.map((r) => r.status.r))]} special.r=${[...new Set(layout.map((r) => r.special.r))]} account.r=${[...new Set(layout.map((r) => r.account.r))]} proxy.r=${[...new Set(layout.map((r) => r.proxy.r))]} cfg.x=${[...new Set(layout.map((r) => r.cfg.x))]} rowH=${[...new Set(layout.map((r) => r.row))]}`,
   );
+  // 工具接入:表头行 = 对应列名(与数据列同一套网格严格对齐);全局操作在标题行,不再占表头位置
+  const headInfo = await evaluate(`(() => {
+    const R = (el) => { const b = el.getBoundingClientRect(); return { x: Math.round(b.x), r: Math.round(b.right), y: Math.round(b.y) }; };
+    const head = document.querySelector('.tools-head');
+    const ths = [...head.querySelectorAll('.th')].map((el) => ({ ...R(el), text: el.textContent.trim() }));
+    const row = document.querySelector('#tool-claude');
+    const cells = ['.agent-install', '.tool-name', '.tool-status', '.tool-special', '.tool-account-cell', '.tool-proxy-cell', '.tool-actions'].map((s) => R(row.querySelector(s)));
+    return {
+      ths,
+      cells,
+      // 右对齐列(状态/角标/账号/代理/操作)比右缘;图标与 Agent 列比整列盒
+      sameGrid: ths.every((t, i) => t.r === cells[i].r && (i >= 2 || t.x === cells[i].x)),
+      toolbarGone: !document.querySelector('.tools-toolbar'),
+      invInTitle: !!document.getElementById('btn-agent-inventory')?.closest('.tools-title-right'),
+      refreshInTitle: !!document.getElementById('btn-refresh-all-models')?.closest('.tools-title-right'),
+      upgradeInTitle: !!document.getElementById('btn-upgrade-all')?.closest('.tools-title-right'),
+      headInBody: head.parentElement.classList.contains('card-body'),
+    };
+  })()`);
+  check(
+    "工具接入:表头 7 列与数据列严格对齐(Agent/接入状态/角标/账号模式/代理/操作),旧工具栏已移除",
+    headInfo.sameGrid && headInfo.toolbarGone && headInfo.invInTitle && headInfo.refreshInTitle && headInfo.upgradeInTitle && headInfo.headInBody &&
+      headInfo.ths.map((t) => t.text).join('|') === '|Agent|接入状态|角标|账号模式|代理|操作',
+    JSON.stringify(headInfo.ths.map((t) => `${t.text}@${t.x}-${t.r}`)),
+  );
+  // 表头 sticky:滚动工具列表后仍贴在容器顶部
+  const stickyInfo = await evaluate(`(async () => {
+    const body = document.querySelector('#tool-claude').closest('.card-body');
+    const head = document.querySelector('.tools-head');
+    const top0 = Math.round(head.getBoundingClientRect().top - body.getBoundingClientRect().top);
+    body.style.maxHeight = '160px'; // 临时压矮,让工具列表可滚动
+    await new Promise((r) => requestAnimationFrame(r));
+    body.scrollTop = 80;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const top1 = Math.round(head.getBoundingClientRect().top - body.getBoundingClientRect().top);
+    const scrolled = body.scrollTop;
+    body.scrollTop = 0;
+    body.style.maxHeight = '';
+    await new Promise((r) => requestAnimationFrame(r));
+    return { top0, top1, scrolled, sticky: getComputedStyle(head).position };
+  })()`);
+  check(
+    "工具接入:表头在滚动容器内 sticky 吸顶",
+    stickyInfo.sticky === "sticky" && stickyInfo.scrolled > 0 && stickyInfo.top1 === stickyInfo.top0,
+    JSON.stringify(stickyInfo),
+  );
   const ctrlAlign = await evaluate(`(() => {
     const right = (el) => el ? Math.round(el.getBoundingClientRect().right) : null;
     const c = document.querySelector('#tool-claude');

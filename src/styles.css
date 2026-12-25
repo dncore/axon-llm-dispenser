@@ -913,21 +913,30 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .agent-restart-badge:hover { filter: brightness(0.97); }
 
-/* 工具接入标题行右侧:批量升级按钮(有可升级项才出现)+ 帮助图标 */
-.tools-title-right { display: flex; align-items: center; gap: 8px; }
-/* 全局操作工具栏:独立一行 + 分隔线,避免与标题同排被误认成列表表头 */
-.tools-toolbar {
-  display: flex;
+/* 工具接入标题行右侧:全局操作(接入详情 / 同步模型 / 升级)+ 帮助图标 */
+.tools-title-right { display: flex; align-items: center; gap: 4px; }
+.tools-title-right .help-tip { margin-left: 4px; }
+/* 工具接入表头:与 .tool-main 同一套 7 列网格(图标|Agent|接入状态|角标|账号模式|代理|操作),
+   放在 card-body 内 sticky 吸顶,列宽与数据行严格一致 */
+.tools-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 64px 48px 120px 56px 76px;
+  column-gap: 8px;
   align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-  margin: 2px 0 8px;
-  padding: 4px 8px;
-  background: var(--surface-hover);
-  border-radius: var(--radius-control);
+  margin: 0 -8px 2px;
+  padding: 0 8px 4px;
+  background: var(--card);
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  user-select: none;
 }
-.tools-toolbar-hint { color: var(--muted); font-size: 11px; letter-spacing: 0.02em; }
-.tools-toolbar-actions { display: flex; align-items: center; gap: 4px; }
+.th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.th-right { text-align: right; }
 .btn-upgrade-all {
   display: none;
   padding: 4px 8px;
