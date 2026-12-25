@@ -744,8 +744,8 @@ button:focus:not(:focus-visible) { outline: none; }
    同一列跨行纵向对齐,缺失项留空白占位(空的 grid 单元格) */
 .tool-main {
   display: grid;
-  /* 图标 | 名字(1fr) | 状态 | 特殊角标 | 账号模式 | 代理开关 | 操作 */
-  grid-template-columns: 30px minmax(0, 1fr) 64px 48px 120px 56px 76px;
+  /* 图标 | 名字(1fr) | 接入状态 | 操作(配置/⋯) | 特殊角标 | 账号模式 | 代理开关 */
+  grid-template-columns: 30px minmax(0, 1fr) 64px 76px 48px 120px 56px;
   column-gap: 8px;
   align-items: center;
   min-height: 28px;
@@ -916,14 +916,14 @@ button:focus:not(:focus-visible) { outline: none; }
 /* 工具接入标题行右侧:全局操作(接入详情 / 同步模型 / 升级)+ 帮助图标 */
 .tools-title-right { display: flex; align-items: center; gap: 4px; }
 .tools-title-right .help-tip { margin-left: 4px; }
-/* 工具接入表头:与 .tool-main 同一套 7 列网格(图标|Agent|接入状态|角标|账号模式|代理|操作),
+/* 工具接入表头:与 .tool-main 同一套 7 列网格(图标|Agent|接入状态|操作|角标|账号模式|代理),
    放在 card-body 内 sticky 吸顶,列宽与数据行严格一致 */
 .tools-head {
   position: sticky;
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 64px 48px 120px 56px 76px;
+  grid-template-columns: 30px minmax(0, 1fr) 64px 76px 48px 120px 56px;
   column-gap: 8px;
   align-items: center;
   margin: 0 -8px 2px;

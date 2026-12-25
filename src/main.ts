@@ -257,10 +257,10 @@ function build(): void {
         h("span", { class: "th" }, [""]),
         h("span", { class: "th" }, ["Agent"]),
         h("span", { class: "th th-right" }, ["接入状态"]),
+        h("span", { class: "th th-right" }, ["操作"]),
         h("span", { class: "th th-right" }, ["角标"]),
         h("span", { class: "th th-right" }, ["账号模式"]),
         h("span", { class: "th th-right" }, ["代理"]),
-        h("span", { class: "th th-right" }, ["操作"]),
       ]),
 
       toolCard("claude", "Claude Code", ["config", "detail", "restore"], { proxy: claudeProxySwitch() }),
@@ -1566,9 +1566,11 @@ type ToolSpec = {
   id: string;
   name: string;
   actions: string[];
-  /** ⑤ 账号模式切换(Codex 独有)。 */
+  /** ⑤ 特殊角标列(Pi 扩展 / Codex 待重启)。 */
+  special: El | null;
+  /** ⑥ 账号模式切换(Codex 独有)。 */
   account: El | null;
-  /** ⑥ 代理开关(Claude / Codex)。 */
+  /** ⑦ 代理开关(Claude / Codex)。 */
   proxy: El | null;
   grid?: El;
   menu?: El;
@@ -1593,6 +1595,7 @@ function toolCard(
     id,
     name,
     actions: [...actions.filter((a) => a !== "edit"), "edit"],
+    special: null,
     account: extras?.account ?? null,
     proxy: extras?.proxy ?? null,
   };
@@ -1605,9 +1608,11 @@ function toolCard(
     id === "codex"
       ? h("button", { id: "codex-restart-badge", class: "agent-restart-badge", type: "button", style: "display:none", title: "点击重启 ChatGPT" }, ["待重启"])
       : null;
-  // 每行是同一套定宽列网格(跨行纵向对齐、右侧几列一律右对齐):
-  // ① 图标 ② 名字(占剩余宽度) ③ 接入状态 ④ 特殊角标(pi ext / codex 待重启)
-  // ⑤ 账号模式切换(Codex) ⑥ 代理开关 ⑦ 操作按钮;缺失项留空白占位。
+  // 每行是同一套定宽列网格(跨行纵向对齐、右侧几列一律右对齐),列序:
+  // ① 图标 ② 名字(占剩余宽度) ③ 接入状态 ④ 操作(配置/⋯) ⑤ 特殊角标(pi ext / codex 待重启)
+  // ⑥ 账号模式切换(Codex) ⑦ 代理开关;缺失项留空白占位。
+  // 接入状态紧贴「配置」左侧;特殊列(角标 / 账号模式 / 代理)统一排在最右。
+  spec.special = h("span", { class: "tool-special" }, [...(extBadge ? [extBadge] : []), ...(restartBadge ? [restartBadge] : [])]);
   const row = h("div", { class: "tool", id: `tool-${id}` }, [
     h("div", { class: "tool-main" }, [
       // ① 安装状态:Agent 品牌图标 + 右下角角标(桌面应用无 CLI 检测,不显示角标)
@@ -1616,8 +1621,6 @@ function toolCard(
       h("span", { class: "tool-name" }, [name]),
       // ③ 行内状态小标签:已接入 / 待更新 / 未接入(检测结果由 detectAgentConfigOne 写入)
       h("span", { class: "tool-status checking", id: `tool-status-${id}` }, ["检测中"]),
-      // ④ 特殊角标独占一列:Pi 扩展 / Codex 待重启;其它行留空占位
-      h("span", { class: "tool-special" }, [...(extBadge ? [extBadge] : []), ...(restartBadge ? [restartBadge] : [])]),
     ]),
   ]);
   if (restartBadge) {
@@ -1650,11 +1653,12 @@ function renderToolActions(spec: ToolSpec, row?: El): void {
     );
     spec.grid = h("div", { class: "action-grid" }, []);
     bindToolMenu(spec.more, spec.menu);
-    // ⑤ 账号模式列 + ⑥ 代理开关列(缺失的行留空占位)+ ⑦ 操作按钮列
+    // ④ 操作按钮列(紧贴接入状态右侧)+ ⑤ 特殊角标列 + ⑥ 账号模式列 + ⑦ 代理开关列(缺失的行留空占位)
     (host.querySelector(".tool-main") as El).append(
+      h("div", { class: "tool-actions" }, [spec.grid]),
+      spec.special ?? h("span", { class: "tool-special" }),
       h("div", { class: "tool-account-cell" }, spec.account ? [spec.account] : []),
       h("div", { class: "tool-proxy-cell" }, spec.proxy ? [spec.proxy] : []),
-      h("div", { class: "tool-actions" }, [spec.grid]),
     );
     host.append(spec.menu);
   }
