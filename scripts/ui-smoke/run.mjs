@@ -339,6 +339,16 @@ async function runScenarios(cdp) {
   );
 
   check("工具列表不再有独立的「状态」列(状态改为行内小标签)", await evaluate(`!document.querySelector('#tool-codex .state-pill') && !document.getElementById('agent-cfg-dot-codex') && !!document.getElementById('tool-status-codex')`));
+  const glyphInfo = await evaluate(`(() => {
+    const ids = [...document.querySelectorAll('.tool')].map((t) => t.id.replace(/^tool-/, ''));
+    const htmls = ids.map((id) => document.getElementById('agent-dot-' + id)?.innerHTML ?? '');
+    return { n: ids.length, distinct: new Set(htmls).size, empty: htmls.filter((h) => !h).length };
+  })()`);
+  check(
+    "工具行:每个 Agent 有各自的图标(互不相同、非空)",
+    glyphInfo.n >= 11 && glyphInfo.empty === 0 && glyphInfo.distinct === glyphInfo.n,
+    JSON.stringify(glyphInfo),
+  );
   check(
     "工具行:只保留「配置」一个行内主按钮,其余动作(同步/状态/详情/选模)收进「⋯」",
     await evaluate(`(() => {
