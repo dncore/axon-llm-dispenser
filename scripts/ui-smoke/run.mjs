@@ -416,7 +416,7 @@ async function runScenarios(cdp) {
   await evaluate(`(() => { window.__MOCK__.modelOwners = { 'deepseek-v4-pro': 'DeepSeek' }; document.getElementById('btn-fetch').click(); return true; })()`);
   check("多归属方:owner 标签出现", await waitFor(`document.querySelectorAll('#models-list .model-row-owner').length === 15`));
 
-  // 拖动列边界到最窄(420px)
+  // 拖动列边界到最窄(最小=默认 540px)
   const dragResizer = (x) => `(() => {
     const rz = document.getElementById('col-resizer');
     const r = rz.getBoundingClientRect();
@@ -427,11 +427,14 @@ async function runScenarios(cdp) {
     return Math.round(document.getElementById('col-models').getBoundingClientRect().width);
   })()`;
   const leftEdge = await evaluate(`Math.round(document.getElementById('col-models').getBoundingClientRect().left)`);
-  check("拖动列边界到最左:宽度被钳制在最小 420px", (await evaluate(dragResizer(leftEdge + 20))) === 420);
+  check("拖动列边界到最左:宽度被钳制在最小 540px(与默认一致,不再压窄)", (await evaluate(dragResizer(leftEdge + 20))) === 540);
   check(
-    "侧边栏宽度落盘 modelsPaneWidth=420",
-    await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 420`),
+    "侧边栏宽度落盘 modelsPaneWidth=540",
+    await waitFor(`JSON.parse(window.__MOCK__.fs['/mock/home/.config/axon/config.json']).modelsPaneWidth === 540`),
   );
+  // 折叠机制:临时把侧栏压到 420(绕过拖拽下限)验证「供应商 → 单价 → 上下文」折叠顺序与 id 不截断
+  await evaluate(`(() => { const c = document.getElementById('col-models'); c.style.flex = '0 0 420px'; c.style.width = '420px'; return true; })()`);
+  await sleep(300);
   const collapseInfo = await evaluate(`(() => {
     const rows = [...document.querySelectorAll('#models-list .model-pick-row')];
     const hidden = (el) => !!el && getComputedStyle(el).display === 'none';

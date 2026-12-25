@@ -3014,7 +3014,8 @@ function setModelRows(rows: ModelRow[], opts?: { selectNew?: boolean }): void {
 // ---------------------------------------------------------------------------
 
 const MODELS_PANE_DEFAULT = 540;
-const MODELS_PANE_MIN = 420;
+/** 最小宽度 = 默认宽度:保证三列元数据(上下文/单价/供应商)整列可见,不能再压窄。 */
+const MODELS_PANE_MIN = 540;
 const MODELS_PANE_MAX = 680;
 let modelsPaneWidth = MODELS_PANE_DEFAULT;
 
